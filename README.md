@@ -147,6 +147,9 @@ that should write a UDF. A blank value skips the write.
 To fill a UDF across many devices, run the component as a Quick Job with
 `UDFNumber` set and `FailOnAlert` set to **False**.
 
+The script relaunches itself in 64-bit PowerShell if Datto starts it as 32-bit,
+so it reads the real `System32\inetsrv` and registry rather than the WOW64 views.
+
 ### 2. Optional: a Monitors copy for ongoing monitoring
 
 1. In **Automation > Components**, use **Copy** on the Scripts component.
@@ -160,9 +163,6 @@ To fill a UDF across many devices, run the component as a Quick Job with
 
 - **Component not showing in Quick Job?** Its category is Monitors; change it
   to Scripts.
-
-The script relaunches itself in 64-bit PowerShell if Datto starts it as 32-bit,
-so it reads the real `System32\inetsrv` and registry rather than the WOW64 views.
 
 ### Test before a fleet rollout
 
