@@ -13,12 +13,15 @@
       1. Relaunch in 64-bit PowerShell if Datto started us as 32-bit on a 64-bit
          OS, so System32\inetsrv and HKLM are not redirected to the WOW64 views.
       2. Work out whether the host is in scope: IIS (W3SVC) with at least one app
-         pool running managed code (v2.0/v4.0), Exchange or SharePoint.
+         pool running managed code (v2.0/v4.0), Exchange or SharePoint. A shared
+         configuration (redirection.config) is followed.
       3. Find every System.Web.dll in the Framework folders and both GACs, read
          its file version and compare it with the fixed build for its .NET
-         family on this OS.
-      4. Flag w3wp.exe workers that started before the newest System.Web.dll was
-         written (patched on disk, old code still in memory).
+         family on this OS. A folder that cannot be read makes the scan
+         incomplete.
+      4. Check each w3wp.exe for an old System.Web.dll still in memory: from its
+         loaded modules where they can be read, otherwise by comparing its
+         start time with the install time of the newest System.Web.dll.
       5. Pick one verdict and, if asked, record it in a Datto UDF straight
          away (before the diagnostic block is built, so a later error cannot
          skip it).
@@ -137,6 +140,32 @@ function ConvertTo-NemSafeLine {
     return ($Text -replace '[\x00-\x1F\x7F]', ' ')
 }
 
+function ConvertTo-NemXmlDocument {
+    # Hardened load: refuse any DTD (no entity expansion such as "billion
+    # laughs"), never resolve external resources, and cap the document size.
+    [CmdletBinding()]
+    [OutputType([System.Xml.XmlDocument])]
+    param([Parameter(Mandatory = $true)][string]$Xml)
+
+    $settings = New-Object -TypeName System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $settings.MaxCharactersInDocument = 50MB
+
+    $doc = New-Object -TypeName System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    $stringReader = New-Object -TypeName System.IO.StringReader -ArgumentList $Xml
+    $xmlReader = [System.Xml.XmlReader]::Create($stringReader, $settings)
+    try {
+        $doc.Load($xmlReader)
+    }
+    finally {
+        $xmlReader.Close()
+        $stringReader.Dispose()
+    }
+    return $doc
+}
+
 #endregion
 
 #region ---------- Pure logic: families, fixed builds and DLL state ----------
@@ -163,8 +192,8 @@ function Get-NemDllFamily {
 }
 
 function Get-NemFixedBuild {
-    # Lowest patched System.Web.dll build for a family on a given OS build.
-    # Returns $null when no fix is published for that family.
+    # Lowest patched System.Web.dll build for a family on a given OS build
+    # (MSRC December 2026 CVRF). Returns $null when no fix is published.
     [CmdletBinding()]
     [OutputType([version])]
     param(
@@ -217,6 +246,15 @@ function Get-NemDllState {
     }
 }
 
+function Test-NemNeedsFix {
+    # A copy needs remediation when it is below its fixed build or its family
+    # gets no fix at all. The one place this rule lives.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyString()][string]$State)
+    return ($State -eq 'VULNERABLE' -or $State -eq 'NO_FIX')
+}
+
 function Test-NemNoFixOsBuild {
     # Server 2012 (9200), 2012 R2 (9600) and anything older: no fix published.
     [CmdletBinding()]
@@ -227,40 +265,30 @@ function Test-NemNoFixOsBuild {
 
 #endregion
 
-#region ---------- Pure logic: IIS app pool parsing ----------
+#region ---------- Pure logic: IIS configuration parsing ----------
 
 function Get-NemAppPoolInfo {
     # Parse applicationHost.config text and return one object per app pool.
     # Uses SelectNodes/GetAttribute on purpose: PowerShell's XML property
     # adapter maps the "name" attribute onto .Name, which clashes with the
     # element's own Name property.
-    # A pool with no managedRuntimeVersion inherits applicationPoolDefaults,
-    # whose own default is v4.0. An empty value means "No Managed Code".
+    # A pool with no managedRuntimeVersion inherits applicationPoolDefaults.
+    # When that is not set either, the IIS schema default applies: "" (No
+    # Managed Code) on IIS 8.0 and later, "v2.0" on IIS 7.x. When the IIS
+    # version is unknown the pool is counted as managed so nothing is missed.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
-    param([Parameter(Mandatory = $true)][string]$ConfigXml)
+    param(
+        [Parameter(Mandatory = $true)][string]$ConfigXml,
+        [int]$IisMajorVersion
+    )
+    $doc = ConvertTo-NemXmlDocument -Xml $ConfigXml
 
-    # Hardened load: refuse any DTD (no entity expansion such as "billion
-    # laughs"), never resolve external resources, and cap the document size.
-    $settings = New-Object -TypeName System.Xml.XmlReaderSettings
-    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
-    $settings.XmlResolver = $null
-    $settings.MaxCharactersInDocument = 50MB
-
-    $doc = New-Object -TypeName System.Xml.XmlDocument
-    $doc.XmlResolver = $null
-    $stringReader = New-Object -TypeName System.IO.StringReader -ArgumentList $ConfigXml
-    $xmlReader = [System.Xml.XmlReader]::Create($stringReader, $settings)
-    try {
-        $doc.Load($xmlReader)
-    }
-    finally {
-        $xmlReader.Close()
-        $stringReader.Dispose()
-    }
+    if ($IisMajorVersion -ge 8) { $defaultRuntime = '' }
+    elseif ($IisMajorVersion -ge 1) { $defaultRuntime = 'v2.0' }
+    else { $defaultRuntime = 'unknown' }
 
     $poolsPath = '/configuration/system.applicationHost/applicationPools'
-    $defaultRuntime = 'v4.0'
     $defaults = $doc.SelectSingleNode("$poolsPath/applicationPoolDefaults")
     if ($null -ne $defaults -and $defaults.HasAttribute('managedRuntimeVersion')) {
         $defaultRuntime = $defaults.GetAttribute('managedRuntimeVersion')
@@ -280,34 +308,103 @@ function Get-NemAppPoolInfo {
     }
 }
 
+function Get-NemConfigRedirection {
+    # Parse redirection.config (IIS shared configuration). Returns the folder
+    # that holds the real applicationHost.config when redirection is enabled,
+    # otherwise $null. The stored credentials are never read.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$ConfigXml)
+    $doc = ConvertTo-NemXmlDocument -Xml $ConfigXml
+    $node = $doc.SelectSingleNode('/configuration/configurationRedirection')
+    if ($null -eq $node -or $node.GetAttribute('enabled') -ne 'true') { return $null }
+    $path = $node.GetAttribute('path')
+    if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+    return $path
+}
+
 #endregion
 
 #region ---------- Pure logic: restart, verdict, KB and exit code ----------
 
-function Test-NemStaleWorker {
-    # True when any w3wp.exe started before the newest System.Web.dll was
-    # written. A $null entry means the start time could not be read; treat it
-    # as stale so an old worker is never missed.
+function Get-NemWorkerState {
+    # Decide whether one w3wp.exe still runs an old System.Web.dll.
+    #   Loaded modules (preferred): look at the System.Web.dll and
+    #   System.Web.ni.dll it has loaded. Stale when a loaded copy is below the
+    #   fixed build, or when the file at that path was installed after the
+    #   worker started (the copy in memory is the one it replaced). A worker
+    #   that has not loaded System.Web is not stale.
+    #   Start time (fallback, when modules cannot be read): stale when the
+    #   worker started before the newest System.Web.dll was installed
+    #   (CreationTime). LastWriteTime is not used: it is the build date.
     [CmdletBinding()]
-    [OutputType([bool])]
+    [OutputType([pscustomobject])]
     param(
-        [AllowNull()][AllowEmptyCollection()][object[]]$WorkerStartTime,
-        [AllowNull()][Nullable[datetime]]$NewestDllWriteTime
+        [Parameter(Mandatory = $true)][object]$Worker,
+        [int]$OsBuild,
+        [bool]$Is26H2,
+        [AllowNull()][Nullable[datetime]]$NewestInstallTime
     )
-    if ($null -eq $WorkerStartTime -or $null -eq $NewestDllWriteTime) { return $false }
-    foreach ($start in $WorkerStartTime) {
-        if ($null -eq $start) { return $true }
-        if ([datetime]$start -lt $NewestDllWriteTime) { return $true }
+    $state = [pscustomobject]@{ Id = $Worker.Id; Stale = $false; Method = 'loaded modules'; Detail = '' }
+
+    if ($Worker.ModulesRead) {
+        $modules = @($Worker.SystemWebModule)
+        if ($modules.Count -eq 0) {
+            $state.Detail = 'System.Web not loaded'
+            return $state
+        }
+        foreach ($module in $modules) {
+            $leaf = Split-Path -Path $module.Path -Leaf
+            if ($null -eq $module.Version -or $null -eq $module.Created) {
+                # Both checks below are needed to call a loaded module patched:
+                # if either input is missing, never call it patched.
+                $state.Stale = $true
+                $state.Detail = ('{0} loaded but its version or install time could not be read' -f $leaf)
+                if ($module.Note) { $state.Detail += (' ({0})' -f $module.Note) }
+                return $state
+            }
+            $dll = Get-NemDllState -Version $module.Version -OsBuild $OsBuild -Is26H2 $Is26H2
+            if (Test-NemNeedsFix -State $dll.State) {
+                $state.Stale = $true
+                $state.Detail = ('{0} {1} loaded, below the fixed build' -f $leaf, $module.Version)
+                return $state
+            }
+            if ($null -ne $Worker.StartTime -and $module.Created -gt $Worker.StartTime) {
+                $state.Stale = $true
+                $state.Detail = ('{0} was installed after the worker started' -f $leaf)
+                return $state
+            }
+        }
+        $state.Detail = 'System.Web loaded at a patched build'
+        return $state
     }
-    return $false
+
+    $state.Method = 'start time vs DLL install time'
+    $why = $(if ($Worker.ModuleNote) { ' (modules not readable: {0})' -f $Worker.ModuleNote } else { '' })
+    if ($null -eq $NewestInstallTime) {
+        $state.Detail = 'no System.Web.dll install time to compare' + $why
+    }
+    elseif ($null -eq $Worker.StartTime) {
+        # Cannot tell: treat as stale so an old worker is never missed.
+        $state.Stale = $true
+        $state.Detail = 'start time could not be read' + $why
+    }
+    elseif ($Worker.StartTime -lt $NewestInstallTime) {
+        $state.Stale = $true
+        $state.Detail = 'started before the newest System.Web.dll was installed' + $why
+    }
+    else {
+        $state.Detail = 'started after the newest System.Web.dll was installed' + $why
+    }
+    return $state
 }
 
 function Get-NemVerdict {
     # Apply the verdict precedence:
     #   1 not in scope -> NOT_AFFECTED_PLATFORM (unpatched DLLs still noted)
     #   2 Server 2012/R2 or older -> NO_FIX_AVAILABLE_REVIEW
-    #   3 any vulnerable copy -> VULNERABLE_UNPATCHED
-    #   4 no DLL found or unrecognised version -> UNKNOWN
+    #   3 any copy needing a fix -> VULNERABLE_UNPATCHED
+    #   4 scan incomplete, no DLL found or unrecognised version -> UNKNOWN
     #   5 stale w3wp -> PATCHED_PENDING_RESTART
     #   6 otherwise -> PATCHED
     [CmdletBinding()]
@@ -315,7 +412,10 @@ function Get-NemVerdict {
     param(
         [bool]$InScope,
         [bool]$NoFixOs,
-        [AllowNull()][AllowEmptyCollection()][string[]]$DllState,
+        [int]$DllCount,
+        [int]$NeedFixCount,
+        [int]$UnknownCount,
+        [bool]$ScanIncomplete,
         [bool]$StaleWorker
     )
     $codes = @{
@@ -327,32 +427,32 @@ function Get-NemVerdict {
         PATCHED_PENDING_RESTART = 4
     }
 
-    $states       = @($DllState | Where-Object { -not [string]::IsNullOrEmpty($_) })
-    $badCount     = @($states | Where-Object { $_ -eq 'VULNERABLE' -or $_ -eq 'NO_FIX' }).Count
-    $unknownCount = @($states | Where-Object { $_ -eq 'UNKNOWN' }).Count
-
     if (-not $InScope) {
         $verdict = 'NOT_AFFECTED_PLATFORM'
         $reason  = 'No System.Web workload (no IIS managed-code app pool, Exchange or SharePoint)'
-        if ($badCount -gt 0) {
-            $reason += ('; note: {0} unpatched System.Web.dll on disk' -f $badCount)
+        if ($NeedFixCount -gt 0) {
+            $reason += ('; note: {0} unpatched System.Web.dll on disk' -f $NeedFixCount)
         }
     }
     elseif ($NoFixOs) {
         $verdict = 'NO_FIX_AVAILABLE_REVIEW'
         $reason  = 'Server 2012/2012 R2 or older: no fix published; isolate, retire or upgrade'
     }
-    elseif ($badCount -gt 0) {
+    elseif ($NeedFixCount -gt 0) {
         $verdict = 'VULNERABLE_UNPATCHED'
-        $reason  = ('{0} of {1} System.Web.dll below the fixed build' -f $badCount, $states.Count)
+        $reason  = ('{0} of {1} System.Web.dll below the fixed build' -f $NeedFixCount, $DllCount)
     }
-    elseif ($states.Count -eq 0) {
+    elseif ($ScanIncomplete) {
+        $verdict = 'UNKNOWN'
+        $reason  = 'System.Web.dll scan incomplete (some folders could not be read); no vulnerable copy in the rest'
+    }
+    elseif ($DllCount -eq 0) {
         $verdict = 'UNKNOWN'
         $reason  = 'No System.Web.dll found in the Framework folders or GAC'
     }
-    elseif ($unknownCount -gt 0) {
+    elseif ($UnknownCount -gt 0) {
         $verdict = 'UNKNOWN'
-        $reason  = ('{0} System.Web.dll with an unrecognised version' -f $unknownCount)
+        $reason  = ('{0} System.Web.dll with an unrecognised version' -f $UnknownCount)
     }
     elseif ($StaleWorker) {
         $verdict = 'PATCHED_PENDING_RESTART'
@@ -360,7 +460,7 @@ function Get-NemVerdict {
     }
     else {
         $verdict = 'PATCHED'
-        $reason  = ('All {0} System.Web.dll at or above the fixed build' -f $states.Count)
+        $reason  = ('All {0} System.Web.dll at or above the fixed build' -f $DllCount)
     }
 
     [pscustomobject]@{
@@ -371,8 +471,8 @@ function Get-NemVerdict {
 }
 
 function Get-NemKbAdvice {
-    # Which update(s) to install, from the OS build and the families that need
-    # fixing. InstalledFamily picks between the Server 2022 KBs.
+    # Which update(s) to install, from the OS build, the families that need
+    # fixing and the .NET families installed. Source: MSRC December 2026 CVRF.
     [CmdletBinding()]
     [OutputType([string])]
     param(
@@ -393,40 +493,42 @@ function Get-NemKbAdvice {
         $advice.Add('.NET 4.5.2 or older gets no fix: install .NET Framework 4.8/4.8.1')
     }
     $patchable = @($need | Where-Object { $_ -ne '4.0-4.5.2' })
-    if ($patchable.Count -gt 0) {
-        if ($Is26H2) {
-            $advice.Add('Windows 11 26H2: December 2026 .NET Framework update via Windows Update (no KB number listed)')
+    if ($patchable.Count -eq 0) { return ($advice -join '; ') }
+
+    if ($Is26H2 -or $OsBuild -eq 26300) {
+        $advice.Add('KB5137299 (3.5 + 4.8.1)')
+        return ($advice -join '; ')
+    }
+    switch ($OsBuild) {
+        { $_ -eq 26100 -or $_ -eq 26200 } { $advice.Add('KB5137282 (3.5 + 4.8.1)') }
+        28000 {
+            # Windows 11 26H1 services 4.8.1 and 3.5 separately.
+            if ($need -contains '4.8.1') { $advice.Add('KB5137297 (4.8.1)') }
+            if ($need -contains '3.5') { $advice.Add('KB5138063 (3.5)') }
         }
-        else {
-            switch ($OsBuild) {
-                { $_ -eq 26100 -or $_ -eq 26200 } { $advice.Add('KB5137282') }
-                { $_ -eq 19044 -or $_ -eq 19045 } { $advice.Add('KB5137285') }
-                20348 {
-                    if ($have -contains '4.8.1') { $advice.Add('KB5137284 (3.5 + 4.8.1)') }
-                    else { $advice.Add('KB5137287 (3.5 + 4.8)') }
-                }
-                17763 {
-                    if ($need -contains '4.8') { $advice.Add('KB5137289 (4.8)') }
-                    if ($need -contains '4.6.2-4.7.2') { $advice.Add('KB5137290 (4.6.2-4.7.2)') }
-                    if ($need -contains '3.5') {
-                        # The advisory names no separate 3.5 KB for Server 2019:
-                        # install the 4.x update, then re-check the 3.5 copies.
-                        if ($need -notcontains '4.8' -and $need -notcontains '4.6.2-4.7.2') {
-                            if ($have -contains '4.6.2-4.7.2' -and $have -notcontains '4.8') { $advice.Add('KB5137290 (4.6.2-4.7.2)') }
-                            else { $advice.Add('KB5137289 (4.8)') }
-                        }
-                        $advice.Add('if the 3.5 copies stay below 2.0.50727.9077 after restart, check Windows Update for the .NET 3.5 update')
-                    }
-                }
-                14393 {
-                    if ($need -contains '4.8') { $advice.Add('KB5137295 (4.8)') }
-                    if ($need -contains '3.5' -or $need -contains '4.6.2-4.7.2') { $advice.Add('KB5134786 (3.5 and 4.6.2-4.7.2)') }
-                }
-                22631 { $advice.Add('Windows 11 23H2: listed by Microsoft but not yet in the Update Catalog') }
-                default {
-                    $advice.Add(('No KB listed for OS build {0}: install the December 2026 .NET Framework update via Windows Update' -f $OsBuild))
-                }
-            }
+        22631 { $advice.Add("KB5137286 (listed by MSRC; Microsoft's KB page may not be updated yet)") }
+        20348 {
+            if ($have -contains '4.8.1') { $advice.Add('KB5137284 (3.5 + 4.8.1)') }
+            else { $advice.Add('KB5137287 (3.5 + 4.8)') }
+        }
+        { $_ -eq 19044 -or $_ -eq 19045 } {
+            if ($have -contains '4.8.1') { $advice.Add('KB5137285 (3.5 + 4.8.1)') }
+            else { $advice.Add('KB5137288 (3.5 + 4.8)') }
+        }
+        17763 {
+            # Both Server 2019 / Win10 1809 updates carry the 3.5 fix; pick by
+            # the installed .NET 4.x family.
+            if ($have -contains '4.8') { $advice.Add('KB5137289 (3.5 + 4.8)') }
+            elseif ($have -contains '4.6.2-4.7.2') { $advice.Add('KB5137290 (3.5 + 4.6.2-4.7.2)') }
+            else { $advice.Add('KB5137289 (3.5 + 4.8) or KB5137290 (3.5 + 4.6.2-4.7.2), matching the installed .NET 4.x') }
+        }
+        14393 {
+            # Server 2016 / Win10 1607: 4.8 and 3.5/4.6.2-4.7.2 ship separately.
+            if ($need -contains '4.8') { $advice.Add('KB5137295 (4.8)') }
+            if ($need -contains '3.5' -or $need -contains '4.6.2-4.7.2') { $advice.Add('KB5134786 (3.5 + 4.6.2-4.7.2)') }
+        }
+        default {
+            $advice.Add(('No KB listed for OS build {0}: install the December 2026 .NET Framework update via Windows Update' -f $OsBuild))
         }
     }
     return ($advice -join '; ')
@@ -453,21 +555,40 @@ function Get-NemExitCode {
     return 1
 }
 
+function ConvertTo-NemRenamePair {
+    # PendingFileRenameOperations holds source/destination pairs. An empty
+    # destination means "delete the source". A leading "!" on the destination
+    # means "replace an existing file".
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Entry)
+    $items = @($Entry)
+    for ($i = 0; $i -lt $items.Count; $i += 2) {
+        $destination = ''
+        if ($i + 1 -lt $items.Count -and $null -ne $items[$i + 1]) { $destination = $items[$i + 1].TrimStart('!') }
+        [pscustomobject]@{
+            Source      = [string]$items[$i]
+            Destination = $destination
+        }
+    }
+}
+
 function Test-NemStagedSystemWeb {
-    # True when any PendingFileRenameOperations entry (source or destination)
-    # names System.Web.dll: the update is installed but the file is only
-    # swapped in at the next restart.
+    # True when a pending rename puts a file in place as System.Web.dll: the
+    # update is installed but the file is only swapped in at the next restart.
+    # A delete (empty destination) does not count.
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()][AllowEmptyCollection()][string[]]$Entry)
-    foreach ($item in @($Entry)) {
-        if ($item -match 'system\.web\.dll') { return $true }
+    foreach ($pair in @(ConvertTo-NemRenamePair -Entry $Entry)) {
+        if ($pair.Destination -match '(^|\\)system\.web\.dll$') { return $true }
     }
     return $false
 }
 
 function Format-NemUdfValue {
-    # "<VERDICT> | <reason> | <yyyy-MM-dd>", capped at Datto's 255 characters.
+    # "<VERDICT> | <reason> | <yyyy-MM-dd>", at most Datto's 255 characters.
+    # Only the reason is shortened, so the verdict and date always fit.
     # Control characters become spaces: a multi-line exception message must
     # not reach the registry as several lines.
     [CmdletBinding()]
@@ -477,9 +598,12 @@ function Format-NemUdfValue {
         [string]$Reason,
         [datetime]$Date
     )
-    $value = ConvertTo-NemSafeLine -Text ('{0} | {1} | {2}' -f $Verdict, $Reason, $Date.ToString('yyyy-MM-dd'))
-    if ($value.Length -gt 255) { $value = $value.Substring(0, 255) }
-    return $value
+    $prefix = ConvertTo-NemSafeLine -Text ('{0} | ' -f $Verdict)
+    $suffix = ' | ' + $Date.ToString('yyyy-MM-dd')
+    $text = ConvertTo-NemSafeLine -Text $Reason
+    $room = [Math]::Max(0, 255 - $prefix.Length - $suffix.Length)
+    if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
+    return ($prefix + $text + $suffix)
 }
 
 #endregion
@@ -519,34 +643,101 @@ function Get-NemOsInfo {
     }
 }
 
+function Read-NemConfigFile {
+    # Read an IIS config file as text, refusing an oversized file rather than
+    # reading it all into memory as SYSTEM.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $size = (Get-Item -LiteralPath $Path -ErrorAction Stop).Length
+    if ($size -gt 50MB) {
+        throw ('file is {0:N0} MB, over the 50 MB limit' -f ($size / 1MB))
+    }
+    return [System.IO.File]::ReadAllText($Path)
+}
+
+function Test-NemLocalDrivePath {
+    # True only for a drive-letter path on a drive that is not a network
+    # drive. UNC paths, //server/share and anything else count as remote.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowEmptyString()][string]$Path)
+    if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
+    try {
+        $drive = New-Object -TypeName System.IO.DriveInfo -ArgumentList $Path.Substring(0, 3)
+        return ($drive.DriveType -ne [System.IO.DriveType]::Network)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Test-NemPathMissing {
+    # Get-Item reports "not found" for some errors that are not; confirm
+    # with the file system before treating a path as absent.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $null = [System.IO.File]::GetAttributes($Path)
+        return $false
+    }
+    catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
 function Get-NemIisInfo {
-    # W3SVC presence/state and app pools from applicationHost.config.
+    # W3SVC presence/state, IIS version and app pools from applicationHost.config
+    # (following shared configuration when redirection.config enables it).
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param()
     $svc = Get-Service -Name W3SVC -ErrorAction SilentlyContinue
     $info = [pscustomobject]@{
-        Present    = ($null -ne $svc)
-        Status     = $(if ($svc) { [string]$svc.Status } else { 'Not installed' })
-        Pools      = @()
-        ConfigRead = $false
-        ConfigNote = $null
+        Present      = ($null -ne $svc)
+        Status       = $(if ($svc) { [string]$svc.Status } else { 'Not installed' })
+        MajorVersion = 0
+        Pools        = @()
+        ConfigRead   = $false
+        ConfigSource = $null
+        ConfigNote   = $null
     }
     if (-not $info.Present) { return $info }
 
-    $configPath = Join-Path -Path (Get-NemWindowsDir) -ChildPath 'System32\inetsrv\config\applicationHost.config'
+    $inetStp = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\InetStp' -Name MajorVersion -ErrorAction SilentlyContinue
+    if ($inetStp) { $info.MajorVersion = [int]$inetStp.MajorVersion }
+
+    $configDir = Join-Path -Path (Get-NemWindowsDir) -ChildPath 'System32\inetsrv\config'
+    $configPath = Join-Path -Path $configDir -ChildPath 'applicationHost.config'
+    $info.ConfigSource = 'local'
     try {
-        # Refuse an oversized file rather than read it all into memory as SYSTEM.
-        $configSize = (Get-Item -LiteralPath $configPath -ErrorAction Stop).Length
-        if ($configSize -gt 50MB) {
-            throw ('file is {0:N0} MB, over the 50 MB limit' -f ($configSize / 1MB))
+        $redirection = Join-Path -Path $configDir -ChildPath 'redirection.config'
+        if (Test-Path -LiteralPath $redirection -PathType Leaf) {
+            $sharedDir = Get-NemConfigRedirection -ConfigXml (Read-NemConfigFile -Path $redirection)
+            if ($sharedDir) {
+                $sharedDir = $sharedDir.Trim().Replace('/', '\')
+                # Path.Combine, not Join-Path: Join-Path fails when the drive
+                # in the shared path does not exist on this host.
+                $configPath = [System.IO.Path]::Combine($sharedDir, 'applicationHost.config')
+                $info.ConfigSource = 'shared configuration: {0}' -f $configPath
+                if (-not (Test-NemLocalDrivePath -Path $sharedDir)) {
+                    # Not read: a network read as SYSTEM can stall the job for the
+                    # SMB timeout before the UDF is written. Assume in scope.
+                    $info.ConfigNote = 'shared configuration on a network path; not read'
+                    return $info
+                }
+            }
         }
-        $xml = [System.IO.File]::ReadAllText($configPath)
-        $info.Pools = @(Get-NemAppPoolInfo -ConfigXml $xml)
+        $xml = Read-NemConfigFile -Path $configPath
+        $info.Pools = @(Get-NemAppPoolInfo -ConfigXml $xml -IisMajorVersion $info.MajorVersion)
         $info.ConfigRead = $true
     }
     catch {
-        $info.ConfigNote = "Could not read applicationHost.config: $($_.Exception.Message)"
+        $info.ConfigNote = ('Could not read applicationHost.config ({0}): {1}' -f $info.ConfigSource, $_.Exception.Message)
     }
     return $info
 }
@@ -567,23 +758,37 @@ function Get-NemProductInfo {
 }
 
 function Find-NemSystemWebDll {
-    # Every System.Web.dll in the Framework folders and both GACs.
+    # Every System.Web.dll in the Framework folders and both GACs, plus the
+    # errors hit along the way: a folder that could not be read means a copy
+    # may have been missed.
     [CmdletBinding()]
-    [OutputType([System.IO.FileInfo])]
+    [OutputType([pscustomobject])]
     param([string]$WindowsDir = (Get-NemWindowsDir))
 
     $seen = @{}
+    $files = New-Object -TypeName System.Collections.Generic.List[object]
+    $scanErrors = New-Object -TypeName System.Collections.Generic.List[string]
+
     $direct = @(
         'Microsoft.NET\Framework\v4.0.30319',
         'Microsoft.NET\Framework64\v4.0.30319',
         'Microsoft.NET\Framework\v2.0.50727',
         'Microsoft.NET\Framework64\v2.0.50727'
     )
+    # Get-Item, not Test-Path: Test-Path also returns false on access denied,
+    # which would skip an unreadable folder without saying so.
     foreach ($rel in $direct) {
         $path = Join-Path -Path (Join-Path -Path $WindowsDir -ChildPath $rel) -ChildPath 'System.Web.dll'
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $file = Get-Item -LiteralPath $path
-            if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $file }
+        try {
+            $file = Get-Item -LiteralPath $path -ErrorAction Stop
+            if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $files.Add($file) }
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            if (Test-NemPathMissing -Path $path) { continue }    # not installed here
+            $scanErrors.Add(('{0}: {1}' -f $path, $_.Exception.Message))
+        }
+        catch {
+            $scanErrors.Add(('{0}: {1}' -f $path, $_.Exception.Message))
         }
     }
 
@@ -595,35 +800,118 @@ function Find-NemSystemWebDll {
     )
     foreach ($rel in $gacs) {
         $root = Join-Path -Path $WindowsDir -ChildPath $rel
-        if (-not (Test-Path -LiteralPath $root)) { continue }
-        foreach ($file in Get-ChildItem -LiteralPath $root -Filter 'System.Web.dll' -Recurse -File -ErrorAction SilentlyContinue) {
-            if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $file }
+        try {
+            $null = Get-Item -LiteralPath $root -ErrorAction Stop
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            if (Test-NemPathMissing -Path $root) { continue }    # this GAC has no System.Web
+            $scanErrors.Add(('{0}: {1}' -f $root, $_.Exception.Message))
+            continue
+        }
+        catch {
+            $scanErrors.Add(('{0}: {1}' -f $root, $_.Exception.Message))
+            continue
+        }
+        $gacErrors = $null
+        $found = @(Get-ChildItem -LiteralPath $root -Filter 'System.Web.dll' -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable gacErrors)
+        foreach ($file in $found) {
+            if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $files.Add($file) }
+        }
+        foreach ($err in @($gacErrors)) {
+            if ($err) { $scanErrors.Add(('{0}: {1}' -f $root, $err.Exception.Message)) }
         }
     }
+
+    [pscustomobject]@{
+        Files      = $files.ToArray()
+        ScanErrors = $scanErrors.ToArray()
+    }
 }
 
-function Get-NemWorkerStartTime {
-    # Start time of each w3wp.exe; $null where it cannot be read.
+function Get-NemModuleFileInfo {
+    # Version and install time (CreationTime) of a loaded module's file.
+    # Version is $null when the file has no usable version resource. Only
+    # local files under the Windows folder are read (System.Web always loads
+    # from the GAC or its native image cache); anything else, such as a UNC
+    # path, is not touched and Note says why.
     [CmdletBinding()]
-    [OutputType([object[]])]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$WindowsDir = (Get-NemWindowsDir)
+    )
+    $version = $null
+    $created = $null
+    $note = $null
+    try { $fullPath = [System.IO.Path]::GetFullPath($Path) } catch { $fullPath = $null }
+    $root = $WindowsDir.TrimEnd('\') + '\'
+    $underWindows = ($null -ne $fullPath) -and -not $fullPath.StartsWith('\\') -and $fullPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $underWindows) {
+        return [pscustomobject]@{ Path = $Path; Version = $null; Created = $null; Note = 'outside the Windows folder; not read' }
+    }
+    # Read the path that was checked, not the one passed in.
+    try {
+        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($fullPath)
+        if ($vi.FileMajorPart -gt 0) {
+            $version = ConvertTo-NemVersion -Major $vi.FileMajorPart -Minor $vi.FileMinorPart -Build $vi.FileBuildPart -Revision $vi.FilePrivatePart
+        }
+        $created = (Get-Item -LiteralPath $fullPath -ErrorAction Stop).CreationTime
+    }
+    catch {
+        $note = $_.Exception.Message
+    }
+    [pscustomobject]@{
+        Path    = $Path
+        Version = $version
+        Created = $created
+        Note    = $note
+    }
+}
+
+function Get-NemWorkerProcess {
+    # Each w3wp.exe with its start time and the System.Web modules it has
+    # loaded. ModulesRead is false when the module list cannot be trusted:
+    # access denied, or a 32-bit worker seen from this 64-bit process (only
+    # its WOW64 modules are listed then).
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param()
     foreach ($proc in @(Get-Process -Name w3wp -ErrorAction SilentlyContinue)) {
-        try { $proc.StartTime } catch { $null }
-    }
-}
+        $start = $null
+        try { $start = $proc.StartTime } catch { $start = $null }
 
-function Get-NemPendingReboot {
-    # Windows pending-reboot markers, reported as information only.
-    [CmdletBinding()]
-    [OutputType([string])]
-    param()
-    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') {
-        'Component Based Servicing'
+        $modulesRead = $false
+        $systemWeb = @()
+        $note = $null
+        try {
+            $modules = @($proc.Modules)
+            if ($modules.ModuleName -contains 'wow64.dll') {
+                $note = '32-bit worker'
+            }
+            elseif ($modules.Count -eq 0) {
+                $note = 'no modules listed'
+            }
+            else {
+                $modulesRead = $true
+                $systemWeb = @(foreach ($module in $modules) {
+                    if ($module.ModuleName -eq 'System.Web.dll' -or $module.ModuleName -eq 'System.Web.ni.dll') {
+                        Get-NemModuleFileInfo -Path $module.FileName
+                    }
+                })
+            }
+        }
+        catch {
+            $note = $_.Exception.Message
+        }
+
+        [pscustomobject]@{
+            Id              = $proc.Id
+            StartTime       = $start
+            ModulesRead     = $modulesRead
+            SystemWebModule = $systemWeb
+            ModuleNote      = $note
+        }
     }
-    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
-        'Windows Update'
-    }
-    if (@(Get-NemPendingFileRename).Count -gt 0) { 'PendingFileRenameOperations' }
 }
 
 function Get-NemPendingFileRename {
@@ -636,6 +924,21 @@ function Get-NemPendingFileRename {
     if ($sm -and $sm.PendingFileRenameOperations) {
         foreach ($item in @($sm.PendingFileRenameOperations)) { [string]$item }
     }
+}
+
+function Get-NemPendingReboot {
+    # Windows pending-reboot markers, reported as information only. The
+    # PendingFileRenameOperations entries are read once by the caller.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()][AllowEmptyCollection()][string[]]$PendingFileRename)
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') {
+        'Component Based Servicing'
+    }
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+        'Windows Update'
+    }
+    if (@($PendingFileRename | Where-Object { $_ }).Count -gt 0) { 'PendingFileRenameOperations' }
 }
 
 #endregion
@@ -808,8 +1111,13 @@ function Invoke-NemMain {
         $inScope = $iisInScope -or $products.Exchange -or $products.SharePoint
 
         # ---- Step 3: System.Web.dll copies ----
+        $scan = Find-NemSystemWebDll
+        $scanErrors = @($scan.ScanErrors)
+        if ($scanErrors.Count -gt 0) {
+            $notes.Add(('System.Web.dll scan incomplete: {0} location(s) could not be read; first error: {1}' -f $scanErrors.Count, $scanErrors[0]))
+        }
         $dlls = @()
-        foreach ($file in Find-NemSystemWebDll) {
+        foreach ($file in @($scan.Files)) {
             $vi = $file.VersionInfo
             $ver = ConvertTo-NemVersion -Major $vi.FileMajorPart -Minor $vi.FileMinorPart -Build $vi.FileBuildPart -Revision $vi.FilePrivatePart
             $state = Get-NemDllState -Version $ver -OsBuild $os.Build -Is26H2 $is26H2
@@ -819,24 +1127,31 @@ function Invoke-NemMain {
                 Family     = $state.Family
                 FixedBuild = $state.FixedBuild
                 State      = $state.State
-                Written    = $file.LastWriteTime
+                Installed  = $file.CreationTime
             }
         }
+        # Selected once: drives both the verdict count and the KB families.
+        $needFix = @($dlls | Where-Object { Test-NemNeedsFix -State $_.State })
+        $unknownCount = @($dlls | Where-Object { $_.State -eq 'UNKNOWN' }).Count
 
         # ---- Step 4: Pending restart ----
-        $workers = @(Get-NemWorkerStartTime)
-        $newest = $null
-        if ($dlls.Count -gt 0) { $newest = ($dlls | Sort-Object -Property Written -Descending | Select-Object -First 1).Written }
-        $stale = Test-NemStaleWorker -WorkerStartTime $workers -NewestDllWriteTime $newest
-        $rebootFlags = @(Get-NemPendingReboot)
+        $newestInstall = $null
+        if ($dlls.Count -gt 0) { $newestInstall = ($dlls | Sort-Object -Property Installed -Descending | Select-Object -First 1).Installed }
+        $workerStates = @(foreach ($worker in @(Get-NemWorkerProcess)) {
+            Get-NemWorkerState -Worker $worker -OsBuild $os.Build -Is26H2 $is26H2 -NewestInstallTime $newestInstall
+        })
+        $stale = @($workerStates | Where-Object { $_.Stale }).Count -gt 0
+        $pendingRename = @(Get-NemPendingFileRename)
+        $rebootFlags = @(Get-NemPendingReboot -PendingFileRename $pendingRename)
 
         # ---- Step 5: Verdict ----
-        $result = Get-NemVerdict -InScope $inScope -NoFixOs $noFixOs -DllState @($dlls | ForEach-Object { $_.State }) -StaleWorker $stale
+        $result = Get-NemVerdict -InScope $inScope -NoFixOs $noFixOs -DllCount $dlls.Count -NeedFixCount $needFix.Count `
+            -UnknownCount $unknownCount -ScanIncomplete ($scanErrors.Count -gt 0) -StaleWorker $stale
 
         # A System.Web.dll replacement waiting in PendingFileRenameOperations
         # means the update is installed but not applied. The verdict stands
         # (the old DLL is still on disk and loaded); say so in the reason.
-        if (Test-NemStagedSystemWeb -Entry @(Get-NemPendingFileRename)) {
+        if (Test-NemStagedSystemWeb -Entry $pendingRename) {
             $notes.Add('Update appears staged: System.Web.dll replacement pending restart')
             $result.Reason += ' (update may be staged - restart first)'
         }
@@ -848,7 +1163,7 @@ function Invoke-NemMain {
         }
 
         # ---- Step 7: KB advice and STATUS text ----
-        $needFamily = @($dlls | Where-Object { $_.State -eq 'VULNERABLE' -or $_.State -eq 'NO_FIX' } | ForEach-Object { $_.Family } | Sort-Object -Unique)
+        $needFamily = @($needFix | ForEach-Object { $_.Family } | Sort-Object -Unique)
         $haveFamily = @($dlls | ForEach-Object { $_.Family } | Sort-Object -Unique)
         $kb = Get-NemKbAdvice -OsBuild $os.Build -Is26H2 $is26H2 -Family $needFamily -InstalledFamily $haveFamily
         if ($result.Verdict -eq 'PATCHED_PENDING_RESTART') { $kb = 'None; restart the server (or recycle all app pools) to load the patched DLL' }
@@ -858,7 +1173,8 @@ function Invoke-NemMain {
         $diag.Add(('Host          : {0}' -f $env:COMPUTERNAME))
         $diag.Add(('OS            : {0} (build {1}.{2}, release {3}, {4})' -f $os.Caption, $os.Build, $os.Ubr, $os.Release, $(if ($os.IsServer) { 'server' } else { 'client' })))
         $diag.Add(('PowerShell    : {0} ({1}-bit)' -f $PSVersionTable.PSVersion, $(if ([Environment]::Is64BitProcess) { 64 } else { 32 })))
-        $diag.Add(('IIS (W3SVC)   : {0}' -f $iis.Status))
+        $diag.Add(('IIS (W3SVC)   : {0}{1}' -f $iis.Status, $(if ($iis.MajorVersion -gt 0) { ' (IIS {0})' -f $iis.MajorVersion } else { '' })))
+        if ($iis.Present) { $diag.Add(('IIS config    : {0}' -f $iis.ConfigSource)) }
         if ($iis.Present -and $iis.ConfigRead) {
             $poolCount = @($iis.Pools).Count
             $diag.Add(('App pools     : {0} total, {1} managed (v2.0/v4.0)' -f $poolCount, $managedPools.Count))
@@ -873,12 +1189,18 @@ function Invoke-NemMain {
         $diag.Add(('Exchange      : {0}' -f $(if ($products.Exchange) { 'detected' } else { 'no' })))
         $diag.Add(('SharePoint    : {0}' -f $(if ($products.SharePoint) { 'detected' } else { 'no' })))
         $diag.Add(('In scope      : {0}' -f $(if ($inScope) { 'yes' } else { 'no' })))
-        $diag.Add(('System.Web.dll: {0} found' -f $dlls.Count))
+        $diag.Add(('System.Web.dll: {0} found{1}' -f $dlls.Count, $(if ($scanErrors.Count -gt 0) { ' (scan incomplete)' } else { '' })))
         foreach ($d in $dlls) {
             $fixedText = $(if ($d.FixedBuild) { [string]$d.FixedBuild } else { 'none' })
-            $diag.Add(('  [{0}] {1} {2} (family {3}, fixed {4}, written {5:yyyy-MM-dd HH:mm})' -f $d.State, $d.Path, $d.Version, $d.Family, $fixedText, $d.Written))
+            $diag.Add(('  [{0}] {1} {2} (family {3}, fixed {4}, installed {5:yyyy-MM-dd HH:mm})' -f $d.State, $d.Path, $d.Version, $d.Family, $fixedText, $d.Installed))
         }
-        $diag.Add(('w3wp.exe      : {0} running{1}' -f $workers.Count, $(if ($stale) { ', at least one started before the newest System.Web.dll' } else { '' })))
+        $methods = @($workerStates | ForEach-Object { $_.Method } | Sort-Object -Unique)
+        $diag.Add(('w3wp.exe      : {0} running{1}{2}' -f $workerStates.Count,
+                $(if ($stale) { ', at least one still has the old System.Web.dll loaded' } else { '' }),
+                $(if ($methods.Count -gt 0) { '; checked by ' + ($methods -join ' and ') } else { '' })))
+        foreach ($w in $workerStates) {
+            $diag.Add(('  - PID {0}: {1} [{2}]' -f $w.Id, $w.Detail, $w.Method))
+        }
         $diag.Add(('Reboot flags  : {0}' -f $(if ($rebootFlags.Count) { $rebootFlags -join ', ' } else { 'none' })))
         $diag.Add(('KB to install : {0}' -f $kb))
         $diag.Add(('Verdict       : {0} (detailed code {1})' -f $result.Verdict, $result.Code))
