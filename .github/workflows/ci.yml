@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze-and-test:
+    runs-on: windows-latest
+    steps:
+      # Pinned to a commit SHA rather than a moveable tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install PSScriptAnalyzer and Pester 5 (pinned versions)
+        shell: pwsh
+        run: |
+          # -Force accepts the untrusted-repository prompt for these exact
+          # versions only; PSGallery itself is not marked Trusted.
+          # -SkipPublisherCheck is needed because the inbox Pester 3.4 is
+          # signed by a different publisher than Pester 5.
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
+          Install-Module Pester -RequiredVersion 5.9.2 -Repository PSGallery -Scope CurrentUser -Force -SkipPublisherCheck
+          Get-Module -ListAvailable PSScriptAnalyzer, Pester | Format-Table Name, Version, ModuleBase -AutoSize
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
+          # src gets the PS 4.0 / 5.1 compatibility profiles; tests get the default rules
+          # (the compatibility rules would flag Pester's own commands).
+          $findings = @()
+          $findings += Invoke-ScriptAnalyzer -Path ./src -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          $findings += Invoke-ScriptAnalyzer -Path ./tests -Recurse -Severity Error, Warning, Information
+          $findings | Format-Table Severity, RuleName, ScriptName, Line, Message -AutoSize -Wrap
+          if ($findings.Count -gt 0) { throw "PSScriptAnalyzer reported $($findings.Count) finding(s)" }
+          'PSScriptAnalyzer: no findings'
+
+      - name: Pester (PowerShell 7)
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion 5.9.2
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
+
+      - name: Pester (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          # Reuse the Pester 5.9.2 that the pwsh step installed (Windows
+          # PowerShell does not search the PowerShell 7 module folder).
+          $manifest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Modules\Pester\5.9.2\Pester.psd1'
+          if (-not (Test-Path -LiteralPath $manifest)) { throw "Pester 5.9.2 not found at $manifest" }
+          Import-Module $manifest
+          "Using Pester $((Get-Module Pester).Version) on PowerShell $($PSVersionTable.PSVersion)"
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Normal'
+          Invoke-Pester -Configuration $config

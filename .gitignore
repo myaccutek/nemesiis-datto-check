@@ -1,0 +1,35 @@
+# Secrets and credentials - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.publishsettings
+*.clixml
+credentials.json
+
+# Test and analyzer output
+testResults*.xml
+TestResults/
+coverage*.xml
+*.trx
+*.log
+out/
+output/
+
+# Check results captured from real machines (may hold hostnames or client data)
+*.json
+*.csv
+results/
+*.result.txt
+
+# IIS configs captured from real servers; only the synthetic fixtures are tracked
+applicationHost*.config
+!tests/fixtures/*.config
+
+# Windows / editor cruft
+Thumbs.db
+desktop.ini
+.vscode/
