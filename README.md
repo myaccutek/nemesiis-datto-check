@@ -13,10 +13,16 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
 ## What it checks
 
 - **Scope.** IIS (`W3SVC`) with at least one app pool running managed code
-  (v2.0 or v4.0, honouring `applicationPoolDefaults`; the default is v4.0),
-  Exchange 2013+ or SharePoint 2016/2019/SE. ASP.NET Core and .NET 5+ are not
-  affected. An IIS host whose pools are all "No Managed Code" is reported as
-  not affected.
+  (v2.0 or v4.0), Exchange 2013+ or SharePoint 2016/2019/SE. ASP.NET Core and
+  .NET 5+ are not affected. An IIS host whose pools are all "No Managed Code"
+  is reported as not affected.
+  - A pool without `managedRuntimeVersion` inherits `applicationPoolDefaults`.
+    If that is not set either, the IIS default applies: No Managed Code on
+    IIS 8.0 and later, v2.0 on IIS 7.x. If the IIS version can't be read, the
+    pool is counted as managed.
+  - With IIS shared configuration (`redirection.config` enabled), the
+    `applicationHost.config` on the shared path is read. If it can't be read,
+    IIS is treated as in scope and the diagnostic says why.
 - **Every `System.Web.dll`** in `Framework` and `Framework64` (`v4.0.30319`
   and `v2.0.50727`) and in both GACs (`Microsoft.NET\assembly` and
   `Windows\assembly`, 32- and 64-bit). Each file version is mapped to its .NET
@@ -30,16 +36,25 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   | 3.5 (2.0.50727.x) | .9192; .9077 on Server 2019 / Win10 1809; .8990 on Server 2016 / Win10 1607 |
   | 4.5.2 and older (4.0.30319.x) | no fix: install .NET 4.8/4.8.1 |
 
-- **Pending restart.** Running `w3wp.exe` processes keep the old DLL loaded. If
-  the files are patched but any worker started before the newest
-  `System.Web.dll` was written, the host still needs a restart. Windows
-  pending-reboot flags are listed for information.
-- **Staged update.** If `PendingFileRenameOperations` names `System.Web.dll`,
-  the update is installed but only takes effect at the next restart. The
-  verdict stays `VULNERABLE_UNPATCHED` (the old DLL is still on disk and in
-  use), the diagnostic notes "Update appears staged", and STATUS adds
+  If a folder can't be read, the scan is incomplete. Without a vulnerable copy
+  in the rest, the verdict is then `UNKNOWN`, not `PATCHED`.
+- **Pending restart.** Running `w3wp.exe` processes keep the old DLL loaded.
+  For each worker the check looks at the `System.Web.dll` and
+  `System.Web.ni.dll` it has loaded. The worker is stale if a loaded copy is
+  below the fixed build, or if the file was installed after the worker
+  started. A worker that hasn't loaded System.Web yet is not stale. If a
+  worker's modules can't be read (for example a 32-bit worker), the check
+  compares its start time with the install time (`CreationTime`) of the newest
+  `System.Web.dll`. `LastWriteTime` is not used, because it is the build date,
+  which comes before the release. The diagnostic names the method used for
+  each worker. Windows pending-reboot flags are listed for information.
+- **Staged update.** If `PendingFileRenameOperations` renames a file into place
+  as `System.Web.dll`, the update is installed but only takes effect at the
+  next restart. A pending delete doesn't count. The verdict stays
+  `VULNERABLE_UNPATCHED` (the old DLL is still on disk and in use), the
+  diagnostic notes "Update appears staged", and STATUS adds
   "(update may be staged - restart first)".
-- **Which KB to install** for the OS and the families that need it.
+- **Which KB to install**, by OS and installed .NET family.
 
 The script is read-only. The only thing it writes is the optional Datto UDF
 (`Custom<N>` under `HKLM\SOFTWARE\CentraStage`).
@@ -62,8 +77,8 @@ The first matching rule wins.
 | 1 | `NOT_AFFECTED_PLATFORM` | 0 | 0 | No System.Web workload. Any unpatched DLLs are still noted. |
 | 2 | `NO_FIX_AVAILABLE_REVIEW` | 2 | 1 (0 if `AlertOnNoFix` is false) | Server 2012/2012 R2 or older. No fix published: isolate, retire or upgrade. |
 | 3 | `VULNERABLE_UNPATCHED` | 1 | 1 | At least one `System.Web.dll` is below the fixed build. |
-| 4 | `UNKNOWN` | 3 | 1 | No `System.Web.dll` found, an unrecognised version, or the check failed. |
-| 5 | `PATCHED_PENDING_RESTART` | 4 | 1 | Patched on disk, but a `w3wp.exe` still holds the old DLL. Restart. |
+| 4 | `UNKNOWN` | 3 | 1 | The scan was incomplete, no `System.Web.dll` was found, a version was unrecognised, or the check failed. |
+| 5 | `PATCHED_PENDING_RESTART` | 4 | 1 | Patched on disk, but a `w3wp.exe` still has the old DLL loaded. Restart. |
 | 6 | `PATCHED` | 0 | 0 | Every copy is at or above the fixed build. |
 
 Datto treats exit code 1 as an alert. Outside Datto, run with
@@ -74,16 +89,22 @@ verdict, including UNKNOWN; STATUS still shows the real verdict. Never use
 
 ### KBs by OS
 
-| OS | KB |
-| --- | --- |
-| Server 2025, Windows 11 24H2/25H2 | KB5137282 |
-| Windows 10 21H2/22H2 | KB5137285 |
-| Server 2022 | KB5137284 (3.5 + 4.8.1) or KB5137287 (3.5 + 4.8) |
-| Server 2019 | KB5137289 (4.8) or KB5137290 (4.6.2 to 4.7.2). No separate 3.5 KB is listed: if the 3.5 copies stay below 2.0.50727.9077 after the restart, check Windows Update for the .NET 3.5 update. |
-| Server 2016 | KB5137295 (4.8); KB5134786 for 3.5 and 4.6.2 to 4.7.2. A 4.8 host with 3.5 enabled needs both. |
-| Windows 11 23H2 | Listed by Microsoft, not yet in the Update Catalog |
-| Server 2012 / 2012 R2 | No fix published |
+From the MSRC December 2026 security update data (CVRF). The KB is picked by
+the installed .NET family.
 
+| OS (build) | .NET installed | KB |
+| --- | --- | --- |
+| Server 2025, Windows 11 24H2/25H2 (26100/26200) | 3.5 + 4.8.1 | KB5137282 |
+| Windows 11 26H2 (26300) | 3.5 + 4.8.1 | KB5137299 |
+| Windows 11 26H1 (28000) | 4.8.1 / 3.5 | KB5137297 (4.8.1); KB5138063 (3.5) |
+| Windows 11 23H2 (22631) | 3.5 + 4.8.1 | KB5137286 |
+| Server 2022 (20348) | 3.5 + 4.8.1 / 3.5 + 4.8 | KB5137284 / KB5137287 |
+| Windows 10 21H2/22H2 (19044/19045) | 3.5 + 4.8.1 / 3.5 + 4.8 | KB5137285 / KB5137288 |
+| Server 2019, Windows 10 1809 (17763) | 3.5 + 4.8 / 3.5 + 4.6.2 to 4.7.2 | KB5137289 / KB5137290 |
+| Server 2016, Windows 10 1607 (14393) | 4.8; 3.5 and 4.6.2 to 4.7.2 | KB5137295 (4.8); KB5134786 (3.5 and 4.6.2 to 4.7.2). A 4.8 host with 3.5 enabled needs both. |
+| Server 2012 / 2012 R2 | | No fix published |
+
+Any other OS has no KB listed; the diagnostic points to Windows Update.
 Restart after installing.
 
 ## Output
@@ -95,12 +116,16 @@ STATUS=VULNERABLE_UNPATCHED - 2 of 4 System.Web.dll below the fixed build; insta
 <-Start Diagnostic->
 Host          : ...
 OS            : ...
-IIS (W3SVC)   : Running
+IIS (W3SVC)   : Running (IIS 10)
+IIS config    : local
 App pools     : 3 total, 2 managed (v2.0/v4.0)
 ...
 System.Web.dll: 4 found
   [VULNERABLE] C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll 4.8.4700.0 (family 4.8, fixed 4.8.4813.0, ...)
 ...
+w3wp.exe      : 2 running; checked by loaded modules
+  - PID 4120: System.Web.dll 4.8.4700.0 loaded, below the fixed build [loaded modules]
+  - PID 5236: System.Web not loaded [loaded modules]
 KB to install : KB5137287 (3.5 + 4.8)
 Verdict       : VULNERABLE_UNPATCHED (detailed code 1)
 Note          : UDF 25: 64-bit written+verified, 32-bit no CentraStage key
