@@ -297,10 +297,37 @@ Describe 'Shared configuration (redirection.config)' {
             Should -Invoke Read-NemConfigFile -Times 0 -Exactly -ParameterFilter { $Path -like '*applicationHost.config' }
         }
 
+        It 'normalises <Name> and does not read it' -TestCases @(
+            @{ Name = 'a forward-slash UNC path'; Raw = '//fileserver.example/iisconfig'; Expected = '\\fileserver.example\iisconfig\applicationHost.config' }
+            @{ Name = 'a UNC path with spaces';   Raw = '  \\fileserver.example\iisconfig  '; Expected = '\\fileserver.example\iisconfig\applicationHost.config' }
+        ) {
+            $xml = '<configuration><configurationRedirection enabled="true" path="{0}" /></configuration>' -f $Raw
+            Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
+            Mock Read-NemConfigFile { $xml } -ParameterFilter { $Path -like '*redirection.config' }
+            Mock Read-NemConfigFile { throw 'must not be read' } -ParameterFilter { $Path -like '*applicationHost.config' }
+            $info = Get-NemIisInfo
+            $info.ConfigRead | Should -BeFalse
+            $info.ConfigSource | Should -Be "shared configuration: $Expected"
+            $info.ConfigNote | Should -Be 'shared configuration on a network path; not read'
+        }
+
+        It 'does not read a shared configuration on a mapped network drive' {
+            $xml = '<configuration><configurationRedirection enabled="true" path="Z:\IISShared" /></configuration>'
+            Mock Test-NemLocalDrivePath { $false }
+            Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
+            Mock Read-NemConfigFile { $xml } -ParameterFilter { $Path -like '*redirection.config' }
+            Mock Read-NemConfigFile { throw 'must not be read' } -ParameterFilter { $Path -like '*applicationHost.config' }
+            $info = Get-NemIisInfo
+            $info.ConfigRead | Should -BeFalse
+            $info.ConfigNote | Should -Be 'shared configuration on a network path; not read'
+            Should -Invoke Test-NemLocalDrivePath -Times 1 -Exactly -ParameterFilter { $Path -eq 'Z:\IISShared' }
+        }
+
         Context 'shared configuration on a local path' {
             BeforeAll {
                 $script:LocalShared = 'D:\IISShared\applicationHost.config'
                 $script:LocalRedirectXml = '<configuration><configurationRedirection enabled="true" path="D:\IISShared" /></configuration>'
+                Mock Test-NemLocalDrivePath { $true }
             }
             It 'reads applicationHost.config from the shared path, not the local one' {
                 Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
@@ -388,12 +415,66 @@ Describe 'Find-NemSystemWebDll scan errors' {
         $scan.ScanErrors[0] | Should -Match 'GAC_32\\System\.Web: Access to the path is denied'
     }
 
+    It 'records an error when Get-Item says "not found" for a Framework file that exists' {
+        Mock Get-Item { throw [System.Management.Automation.ItemNotFoundException]'Cannot find path' } -ParameterFilter { $LiteralPath -like '*Framework64\v4.0.30319\System.Web.dll' }
+        $scan = Find-NemSystemWebDll -WindowsDir $WinDir
+        @($scan.Files).Count | Should -Be 0
+        @($scan.ScanErrors).Count | Should -Be 1
+        $scan.ScanErrors[0] | Should -Match 'Framework64\\v4\.0\.30319\\System\.Web\.dll: Cannot find path'
+    }
+
+    It 'records an error when Get-Item says "not found" for a GAC root that exists' {
+        Mock Get-Item { throw [System.Management.Automation.ItemNotFoundException]'Cannot find path' } -ParameterFilter { $LiteralPath -like '*Microsoft.NET\assembly\GAC_64\System.Web' }
+        $scan = Find-NemSystemWebDll -WindowsDir $WinDir
+        @($scan.ScanErrors).Count | Should -Be 1
+        $scan.ScanErrors[0] | Should -Match 'GAC_64\\System\.Web: Cannot find path'
+    }
+
+    It 'records an error when "not found" cannot be confirmed' {
+        Mock Test-NemPathMissing { $false }
+        $scan = Find-NemSystemWebDll -WindowsDir $WinDir
+        # 3 missing Framework files + 3 missing GAC roots, none confirmed.
+        @($scan.ScanErrors).Count | Should -Be 6
+    }
+
     It 'records an error when a GAC folder cannot be enumerated' {
         Mock Get-ChildItem { Write-Error 'Access to the path is denied.' }
         $scan = Find-NemSystemWebDll -WindowsDir $WinDir
         @($scan.Files).Count | Should -Be 1
         @($scan.ScanErrors).Count | Should -Be 1
         $scan.ScanErrors[0] | Should -Match 'Access to the path is denied'
+    }
+}
+
+Describe 'Test-NemPathMissing' {
+    It 'is true for a missing file' {
+        Test-NemPathMissing -Path (Join-Path $TestDrive 'no-such-file.dll') | Should -BeTrue
+    }
+    It 'is true for a file in a missing folder' {
+        Test-NemPathMissing -Path (Join-Path $TestDrive 'no-such-dir\System.Web.dll') | Should -BeTrue
+    }
+    It 'is false for a file or folder that exists' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'present.dll') -Value 'x'
+        Test-NemPathMissing -Path (Join-Path $TestDrive 'present.dll') | Should -BeFalse
+        Test-NemPathMissing -Path $TestDrive | Should -BeFalse
+    }
+    It 'is false for a path it cannot check' {
+        Test-NemPathMissing -Path 'C:\bad|name' | Should -BeFalse
+    }
+}
+
+Describe 'Test-NemLocalDrivePath' {
+    It 'is false for <Name>' -TestCases @(
+        @{ Name = 'a UNC path';               Path = '\\fileserver.example\iisconfig' }
+        @{ Name = 'a forward-slash UNC path'; Path = '//fileserver.example/iisconfig' }
+        @{ Name = 'a relative path';          Path = 'iisconfig' }
+        @{ Name = 'a drive without a slash';  Path = 'C:iisconfig' }
+        @{ Name = 'an empty path';            Path = '' }
+    ) {
+        Test-NemLocalDrivePath -Path $Path | Should -BeFalse
+    }
+    It 'is true for a folder on the system drive' {
+        Test-NemLocalDrivePath -Path ([Environment]::GetFolderPath('Windows')) | Should -BeTrue
     }
 }
 
@@ -442,16 +523,24 @@ Describe 'Get-NemWorkerState' {
             $r.Stale | Should -BeFalse
             $r.Detail | Should -Be 'System.Web loaded at a patched build'
         }
-        It 'ignores a native image without usable version info but still checks its install time' {
+        It 'is stale when a loaded module has no usable version, even if installed before the worker started' {
             $w = Get-FakeWorker $true @(Get-FakeLoadedModule -Leaf 'System.Web.ni.dll' -Version $null -Created ([datetime]'2026-12-01'))
-            (Get-NemWorkerState -Worker $w -OsBuild 14393).Stale | Should -BeFalse
+            $r = Get-NemWorkerState -Worker $w -OsBuild 14393
+            $r.Stale | Should -BeTrue
+            $r.Detail | Should -Be 'System.Web.ni.dll loaded but its version or install time could not be read'
+        }
+        It 'is stale when a patched module''s install time could not be read' {
+            $w = Get-FakeWorker $true @(Get-FakeLoadedModule -Leaf 'System.Web.dll' -Version '4.8.4813.0' -Created $null)
+            $r = Get-NemWorkerState -Worker $w -OsBuild 14393
+            $r.Stale | Should -BeTrue
+            $r.Detail | Should -Be 'System.Web.dll loaded but its version or install time could not be read'
         }
         It 'is stale when a loaded module file could not be read at all' {
             $module = Get-FakeLoadedModule -Leaf 'System.Web.dll' -Version $null -Created $null
             $module | Add-Member -NotePropertyName Note -NotePropertyValue 'Access is denied'
             $r = Get-NemWorkerState -Worker (Get-FakeWorker $true @($module)) -OsBuild 14393
             $r.Stale | Should -BeTrue
-            $r.Detail | Should -Be 'System.Web.dll loaded but its file could not be read (Access is denied)'
+            $r.Detail | Should -Be 'System.Web.dll loaded but its version or install time could not be read (Access is denied)'
         }
     }
 
@@ -497,6 +586,11 @@ Describe 'Get-NemModuleFileInfo' {
         $info.Created | Should -BeNullOrEmpty
         $info.Note | Should -Be 'outside the Windows folder; not read'
         Should -Invoke Get-Item -Times 0 -Exactly
+    }
+    It 'reads the normalised path that was checked' {
+        $info = Get-NemModuleFileInfo -Path (Join-Path $Win 'System32\..\System32\kernel32.dll')
+        $info.Version | Should -Not -BeNullOrEmpty
+        $info.Created | Should -Not -BeNullOrEmpty
     }
     It 'notes why a missing file could not be read' {
         $info = Get-NemModuleFileInfo -Path (Join-Path $Win 'System32\no-such-file-nemesiis.dll')

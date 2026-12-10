@@ -355,23 +355,21 @@ function Get-NemWorkerState {
         }
         foreach ($module in $modules) {
             $leaf = Split-Path -Path $module.Path -Leaf
-            if ($null -eq $module.Version -and $null -eq $module.Created) {
-                # Loaded, but nothing about its file could be confirmed: never
-                # call that patched.
+            if ($null -eq $module.Version -or $null -eq $module.Created) {
+                # Both checks below are needed to call a loaded module patched:
+                # if either input is missing, never call it patched.
                 $state.Stale = $true
-                $state.Detail = ('{0} loaded but its file could not be read' -f $leaf)
+                $state.Detail = ('{0} loaded but its version or install time could not be read' -f $leaf)
                 if ($module.Note) { $state.Detail += (' ({0})' -f $module.Note) }
                 return $state
             }
-            if ($null -ne $module.Version) {
-                $dll = Get-NemDllState -Version $module.Version -OsBuild $OsBuild -Is26H2 $Is26H2
-                if (Test-NemNeedsFix -State $dll.State) {
-                    $state.Stale = $true
-                    $state.Detail = ('{0} {1} loaded, below the fixed build' -f $leaf, $module.Version)
-                    return $state
-                }
+            $dll = Get-NemDllState -Version $module.Version -OsBuild $OsBuild -Is26H2 $Is26H2
+            if (Test-NemNeedsFix -State $dll.State) {
+                $state.Stale = $true
+                $state.Detail = ('{0} {1} loaded, below the fixed build' -f $leaf, $module.Version)
+                return $state
             }
-            if ($null -ne $module.Created -and $null -ne $Worker.StartTime -and $module.Created -gt $Worker.StartTime) {
+            if ($null -ne $Worker.StartTime -and $module.Created -gt $Worker.StartTime) {
                 $state.Stale = $true
                 $state.Detail = ('{0} was installed after the worker started' -f $leaf)
                 return $state
@@ -658,6 +656,40 @@ function Read-NemConfigFile {
     return [System.IO.File]::ReadAllText($Path)
 }
 
+function Test-NemLocalDrivePath {
+    # True only for a drive-letter path on a drive that is not a network
+    # drive. UNC paths, //server/share and anything else count as remote.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowEmptyString()][string]$Path)
+    if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
+    try {
+        $drive = New-Object -TypeName System.IO.DriveInfo -ArgumentList $Path.Substring(0, 3)
+        return ($drive.DriveType -ne [System.IO.DriveType]::Network)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Test-NemPathMissing {
+    # Get-Item reports "not found" for some errors that are not; confirm
+    # with the file system before treating a path as absent.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $null = [System.IO.File]::GetAttributes($Path)
+        return $false
+    }
+    catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
 function Get-NemIisInfo {
     # W3SVC presence/state, IIS version and app pools from applicationHost.config
     # (following shared configuration when redirection.config enables it).
@@ -687,11 +719,12 @@ function Get-NemIisInfo {
         if (Test-Path -LiteralPath $redirection -PathType Leaf) {
             $sharedDir = Get-NemConfigRedirection -ConfigXml (Read-NemConfigFile -Path $redirection)
             if ($sharedDir) {
+                $sharedDir = $sharedDir.Trim().Replace('/', '\')
                 # Path.Combine, not Join-Path: Join-Path fails when the drive
                 # in the shared path does not exist on this host.
                 $configPath = [System.IO.Path]::Combine($sharedDir, 'applicationHost.config')
                 $info.ConfigSource = 'shared configuration: {0}' -f $configPath
-                if ($sharedDir.StartsWith('\\')) {
+                if (-not (Test-NemLocalDrivePath -Path $sharedDir)) {
                     # Not read: a network read as SYSTEM can stall the job for the
                     # SMB timeout before the UDF is written. Assume in scope.
                     $info.ConfigNote = 'shared configuration on a network path; not read'
@@ -751,7 +784,8 @@ function Find-NemSystemWebDll {
             if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $files.Add($file) }
         }
         catch [System.Management.Automation.ItemNotFoundException] {
-            continue    # not installed here
+            if (Test-NemPathMissing -Path $path) { continue }    # not installed here
+            $scanErrors.Add(('{0}: {1}' -f $path, $_.Exception.Message))
         }
         catch {
             $scanErrors.Add(('{0}: {1}' -f $path, $_.Exception.Message))
@@ -770,7 +804,9 @@ function Find-NemSystemWebDll {
             $null = Get-Item -LiteralPath $root -ErrorAction Stop
         }
         catch [System.Management.Automation.ItemNotFoundException] {
-            continue    # this GAC has no System.Web
+            if (Test-NemPathMissing -Path $root) { continue }    # this GAC has no System.Web
+            $scanErrors.Add(('{0}: {1}' -f $root, $_.Exception.Message))
+            continue
         }
         catch {
             $scanErrors.Add(('{0}: {1}' -f $root, $_.Exception.Message))
@@ -807,18 +843,19 @@ function Get-NemModuleFileInfo {
     $version = $null
     $created = $null
     $note = $null
-    $fullPath = $null
     try { $fullPath = [System.IO.Path]::GetFullPath($Path) } catch { $fullPath = $null }
     $root = $WindowsDir.TrimEnd('\') + '\'
-    if ($null -eq $fullPath -or $fullPath.StartsWith('\\') -or -not $fullPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $underWindows = ($null -ne $fullPath) -and -not $fullPath.StartsWith('\\') -and $fullPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $underWindows) {
         return [pscustomobject]@{ Path = $Path; Version = $null; Created = $null; Note = 'outside the Windows folder; not read' }
     }
+    # Read the path that was checked, not the one passed in.
     try {
-        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($fullPath)
         if ($vi.FileMajorPart -gt 0) {
             $version = ConvertTo-NemVersion -Major $vi.FileMajorPart -Minor $vi.FileMinorPart -Build $vi.FileBuildPart -Revision $vi.FilePrivatePart
         }
-        $created = (Get-Item -LiteralPath $Path -ErrorAction Stop).CreationTime
+        $created = (Get-Item -LiteralPath $fullPath -ErrorAction Stop).CreationTime
     }
     catch {
         $note = $_.Exception.Message

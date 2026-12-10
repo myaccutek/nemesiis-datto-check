@@ -22,7 +22,8 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
     pool is counted as managed.
   - With IIS shared configuration (`redirection.config` enabled), the
     `applicationHost.config` on the shared path is read when that path is
-    local. A network (UNC) path is not read, because a network read as SYSTEM
+    on a local drive. A network path (UNC, `//server/share` or a mapped network
+    drive) is not read, because a network read as SYSTEM
     can stall the job: IIS is treated as in scope with the note "shared
     configuration on a network path; not read". If a local shared file can't
     be read, IIS is also treated as in scope and the diagnostic says why.
@@ -45,8 +46,8 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   For each worker the check looks at the `System.Web.dll` and
   `System.Web.ni.dll` it has loaded. The worker is stale if a loaded copy is
   below the fixed build, or if the file was installed after the worker
-  started. A loaded copy whose file can't be read (or that lies outside the
-  Windows folder, which is not read) also counts as stale. A worker that
+  started. A loaded copy whose version or install time can't be read (or that
+  lies outside the Windows folder, which is not read) also counts as stale. A worker that
   hasn't loaded System.Web yet is not stale. If a
   worker's modules can't be read (for example a 32-bit worker), the check
   compares its start time with the install time (`CreationTime`) of the newest
