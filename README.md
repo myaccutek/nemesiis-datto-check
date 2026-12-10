@@ -124,11 +124,14 @@ is built, so a later error cannot skip it.
 
 ## Datto RMM setup
 
+The component's category decides where you can use it. **Scripts** components
+appear in Quick Job and scheduled jobs. **Monitors** components appear only as
+a Component monitor in a monitoring policy, not in Quick Job.
+
+### 1. Create the Scripts component (Quick Job and scheduled jobs)
+
 1. In Datto RMM, go to **Automation > Components** and click **Create Component**.
-2. Choose the **Category**:
-   - **Monitors** to run it from a monitoring policy. In the policy, add a
-     monitor of type **Component** and pick this component.
-   - **Scripts** to run it as a quick or scheduled job.
+2. Set the **Category** to **Scripts**.
 3. Name it (for example `NemesIIS Check (CVE-2026-142748)`) and add a description.
 4. Set **Script** to **PowerShell** and paste the contents of
    [src/NemesIIS-Check.ps1](src/NemesIIS-Check.ps1).
@@ -138,9 +141,25 @@ is built, so a later error cannot skip it.
    - `FailOnAlert`, type **Boolean**, default **True**.
 6. Click **Save**.
 
-For a quick job that fills a UDF across many devices, run it with `UDFNumber`
-set and `FailOnAlert` set to **False**. Use the monitor (with `FailOnAlert` left
-at **True**) for alerting.
+Leave `UDFNumber` blank in the component and set it on each job or monitor
+that should write a UDF. A blank value skips the write.
+
+To fill a UDF across many devices, run the component as a Quick Job with
+`UDFNumber` set and `FailOnAlert` set to **False**.
+
+### 2. Optional: a Monitors copy for ongoing monitoring
+
+1. In **Automation > Components**, use **Copy** on the Scripts component.
+2. Set the copy's **Category** to **Monitors** and save it.
+3. In a monitoring policy, add a monitor of type **Component** and pick the
+   copy. Leave `FailOnAlert` at **True** so the monitor alerts.
+4. Push the policy again after any edit to the component, so devices run the
+   new version.
+
+### Troubleshooting
+
+- **Component not showing in Quick Job?** Its category is Monitors; change it
+  to Scripts.
 
 The script relaunches itself in 64-bit PowerShell if Datto starts it as 32-bit,
 so it reads the real `System32\inetsrv` and registry rather than the WOW64 views.
