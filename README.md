@@ -117,7 +117,7 @@ whitespace and quotes before reading them.
 | --- | --- | --- | --- |
 | `UDFNumber` | String | blank | 1 to 300. Writes `<VERDICT> \| <reason> \| <yyyy-MM-dd>` (max 255 characters) to UDF *N*: value `Custom<N>` under `HKLM\SOFTWARE\CentraStage`, in both the 64-bit and the 32-bit registry view wherever that key exists. Each write is read back, and the diagnostic reports each view as `written+verified` or `FAILED: <reason>`. Blank skips the write; an invalid value is reported but not echoed. |
 | `AlertOnNoFix` | Boolean | true | When false, Server 2012/2012 R2 reports `NO_FIX_AVAILABLE_REVIEW` without raising a Datto alert. |
-| `FailOnAlert` | Boolean | true | When false, STATUS and the verdict stay the same but the job never ends as failed. `-DetailedExitCode` takes precedence. Use false for quick jobs that populate a UDF, in case Datto drops UDF uploads from failed jobs. FailOnAlert=false forces exit 0 for every verdict including UNKNOWN and must never be used on a monitor. |
+| `FailOnAlert` | Boolean | true | When false, STATUS and the verdict stay the same but the job never ends as failed. `-DetailedExitCode` takes precedence. The UDF is written either way, so leave it true unless you specifically want jobs to always report success. FailOnAlert=false forces exit 0 for every verdict including UNKNOWN and must never be used on a monitor. |
 
 The UDF is written as soon as the verdict is known, before the diagnostic block
 is built, so a later error cannot skip it.
@@ -144,8 +144,10 @@ a Component monitor in a monitoring policy, not in Quick Job.
 Leave `UDFNumber` blank in the component and set it on each job or monitor
 that should write a UDF. A blank value skips the write.
 
-To fill a UDF across many devices, run the component as a Quick Job with
-`UDFNumber` set and `FailOnAlert` set to **False**.
+UDFs are written and uploaded whether the job passes or fails, so leave
+`FailOnAlert` at **True**; vulnerable servers then show as failed jobs and
+trigger notify-on-fail. Use `FailOnAlert` **False** only if you specifically
+want jobs to always report success.
 
 The script relaunches itself in 64-bit PowerShell if Datto starts it as 32-bit,
 so it reads the real `System32\inetsrv` and registry rather than the WOW64 views.
