@@ -317,8 +317,7 @@ function Get-NemConfigRedirection {
     param([Parameter(Mandatory = $true)][string]$ConfigXml)
     $doc = ConvertTo-NemXmlDocument -Xml $ConfigXml
     $node = $doc.SelectSingleNode('/configuration/configurationRedirection')
-    if ($null -eq $node) { return $null }
-    if ($node.GetAttribute('enabled') -ne 'true') { return $null }
+    if ($null -eq $node -or $node.GetAttribute('enabled') -ne 'true') { return $null }
     $path = $node.GetAttribute('path')
     if ([string]::IsNullOrWhiteSpace($path)) { return $null }
     return $path
@@ -356,6 +355,14 @@ function Get-NemWorkerState {
         }
         foreach ($module in $modules) {
             $leaf = Split-Path -Path $module.Path -Leaf
+            if ($null -eq $module.Version -and $null -eq $module.Created) {
+                # Loaded, but nothing about its file could be confirmed: never
+                # call that patched.
+                $state.Stale = $true
+                $state.Detail = ('{0} loaded but its file could not be read' -f $leaf)
+                if ($module.Note) { $state.Detail += (' ({0})' -f $module.Note) }
+                return $state
+            }
             if ($null -ne $module.Version) {
                 $dll = Get-NemDllState -Version $module.Version -OsBuild $OsBuild -Is26H2 $Is26H2
                 if (Test-NemNeedsFix -State $dll.State) {
@@ -501,7 +508,7 @@ function Get-NemKbAdvice {
             if ($need -contains '4.8.1') { $advice.Add('KB5137297 (4.8.1)') }
             if ($need -contains '3.5') { $advice.Add('KB5138063 (3.5)') }
         }
-        22631 { $advice.Add('KB5137286 (3.5 + 4.8.1)') }
+        22631 { $advice.Add("KB5137286 (listed by MSRC; Microsoft's KB page may not be updated yet)") }
         20348 {
             if ($have -contains '4.8.1') { $advice.Add('KB5137284 (3.5 + 4.8.1)') }
             else { $advice.Add('KB5137287 (3.5 + 4.8)') }
@@ -680,8 +687,16 @@ function Get-NemIisInfo {
         if (Test-Path -LiteralPath $redirection -PathType Leaf) {
             $sharedDir = Get-NemConfigRedirection -ConfigXml (Read-NemConfigFile -Path $redirection)
             if ($sharedDir) {
-                $configPath = Join-Path -Path $sharedDir -ChildPath 'applicationHost.config'
+                # Path.Combine, not Join-Path: Join-Path fails when the drive
+                # in the shared path does not exist on this host.
+                $configPath = [System.IO.Path]::Combine($sharedDir, 'applicationHost.config')
                 $info.ConfigSource = 'shared configuration: {0}' -f $configPath
+                if ($sharedDir.StartsWith('\\')) {
+                    # Not read: a network read as SYSTEM can stall the job for the
+                    # SMB timeout before the UDF is written. Assume in scope.
+                    $info.ConfigNote = 'shared configuration on a network path; not read'
+                    return $info
+                }
             }
         }
         $xml = Read-NemConfigFile -Path $configPath
@@ -727,12 +742,16 @@ function Find-NemSystemWebDll {
         'Microsoft.NET\Framework\v2.0.50727',
         'Microsoft.NET\Framework64\v2.0.50727'
     )
+    # Get-Item, not Test-Path: Test-Path also returns false on access denied,
+    # which would skip an unreadable folder without saying so.
     foreach ($rel in $direct) {
         $path = Join-Path -Path (Join-Path -Path $WindowsDir -ChildPath $rel) -ChildPath 'System.Web.dll'
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
         try {
             $file = Get-Item -LiteralPath $path -ErrorAction Stop
             if (-not $seen.ContainsKey($file.FullName)) { $seen[$file.FullName] = $true; $files.Add($file) }
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            continue    # not installed here
         }
         catch {
             $scanErrors.Add(('{0}: {1}' -f $path, $_.Exception.Message))
@@ -747,7 +766,16 @@ function Find-NemSystemWebDll {
     )
     foreach ($rel in $gacs) {
         $root = Join-Path -Path $WindowsDir -ChildPath $rel
-        if (-not (Test-Path -LiteralPath $root)) { continue }
+        try {
+            $null = Get-Item -LiteralPath $root -ErrorAction Stop
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            continue    # this GAC has no System.Web
+        }
+        catch {
+            $scanErrors.Add(('{0}: {1}' -f $root, $_.Exception.Message))
+            continue
+        }
         $gacErrors = $null
         $found = @(Get-ChildItem -LiteralPath $root -Filter 'System.Web.dll' -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable gacErrors)
         foreach ($file in $found) {
@@ -766,12 +794,25 @@ function Find-NemSystemWebDll {
 
 function Get-NemModuleFileInfo {
     # Version and install time (CreationTime) of a loaded module's file.
-    # Version is $null when the file has no usable version resource.
+    # Version is $null when the file has no usable version resource. Only
+    # local files under the Windows folder are read (System.Web always loads
+    # from the GAC or its native image cache); anything else, such as a UNC
+    # path, is not touched and Note says why.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
-    param([Parameter(Mandatory = $true)][string]$Path)
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$WindowsDir = (Get-NemWindowsDir)
+    )
     $version = $null
     $created = $null
+    $note = $null
+    $fullPath = $null
+    try { $fullPath = [System.IO.Path]::GetFullPath($Path) } catch { $fullPath = $null }
+    $root = $WindowsDir.TrimEnd('\') + '\'
+    if ($null -eq $fullPath -or $fullPath.StartsWith('\\') -or -not $fullPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return [pscustomobject]@{ Path = $Path; Version = $null; Created = $null; Note = 'outside the Windows folder; not read' }
+    }
     try {
         $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
         if ($vi.FileMajorPart -gt 0) {
@@ -780,12 +821,13 @@ function Get-NemModuleFileInfo {
         $created = (Get-Item -LiteralPath $Path -ErrorAction Stop).CreationTime
     }
     catch {
-        Write-Verbose "Cannot read $Path : $($_.Exception.Message)"
+        $note = $_.Exception.Message
     }
     [pscustomobject]@{
         Path    = $Path
         Version = $version
         Created = $created
+        Note    = $note
     }
 }
 
@@ -806,7 +848,7 @@ function Get-NemWorkerProcess {
         $note = $null
         try {
             $modules = @($proc.Modules)
-            if (@($modules | Where-Object { $_.ModuleName -eq 'wow64.dll' }).Count -gt 0) {
+            if ($modules.ModuleName -contains 'wow64.dll') {
                 $note = '32-bit worker'
             }
             elseif ($modules.Count -eq 0) {

@@ -21,8 +21,11 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
     IIS 8.0 and later, v2.0 on IIS 7.x. If the IIS version can't be read, the
     pool is counted as managed.
   - With IIS shared configuration (`redirection.config` enabled), the
-    `applicationHost.config` on the shared path is read. If it can't be read,
-    IIS is treated as in scope and the diagnostic says why.
+    `applicationHost.config` on the shared path is read when that path is
+    local. A network (UNC) path is not read, because a network read as SYSTEM
+    can stall the job: IIS is treated as in scope with the note "shared
+    configuration on a network path; not read". If a local shared file can't
+    be read, IIS is also treated as in scope and the diagnostic says why.
 - **Every `System.Web.dll`** in `Framework` and `Framework64` (`v4.0.30319`
   and `v2.0.50727`) and in both GACs (`Microsoft.NET\assembly` and
   `Windows\assembly`, 32- and 64-bit). Each file version is mapped to its .NET
@@ -42,7 +45,9 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   For each worker the check looks at the `System.Web.dll` and
   `System.Web.ni.dll` it has loaded. The worker is stale if a loaded copy is
   below the fixed build, or if the file was installed after the worker
-  started. A worker that hasn't loaded System.Web yet is not stale. If a
+  started. A loaded copy whose file can't be read (or that lies outside the
+  Windows folder, which is not read) also counts as stale. A worker that
+  hasn't loaded System.Web yet is not stale. If a
   worker's modules can't be read (for example a 32-bit worker), the check
   compares its start time with the install time (`CreationTime`) of the newest
   `System.Web.dll`. `LastWriteTime` is not used, because it is the build date,
@@ -97,7 +102,7 @@ the installed .NET family.
 | Server 2025, Windows 11 24H2/25H2 (26100/26200) | 3.5 + 4.8.1 | KB5137282 |
 | Windows 11 26H2 (26300) | 3.5 + 4.8.1 | KB5137299 |
 | Windows 11 26H1 (28000) | 4.8.1 / 3.5 | KB5137297 (4.8.1); KB5138063 (3.5) |
-| Windows 11 23H2 (22631) | 3.5 + 4.8.1 | KB5137286 |
+| Windows 11 23H2 (22631) | 3.5 + 4.8.1 | KB5137286 (listed by MSRC; Microsoft's KB page may not be updated yet) |
 | Server 2022 (20348) | 3.5 + 4.8.1 / 3.5 + 4.8 | KB5137284 / KB5137287 |
 | Windows 10 21H2/22H2 (19044/19045) | 3.5 + 4.8.1 / 3.5 + 4.8 | KB5137285 / KB5137288 |
 | Server 2019, Windows 10 1809 (17763) | 3.5 + 4.8 / 3.5 + 4.6.2 to 4.7.2 | KB5137289 / KB5137290 |

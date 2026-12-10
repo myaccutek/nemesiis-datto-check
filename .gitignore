@@ -26,7 +26,9 @@ results/
 *.result.txt
 
 # IIS configs captured from real servers; only the synthetic fixtures are tracked
+# (redirection.config holds a file-server path, an account name and a password)
 applicationHost*.config
+redirection*.config
 !tests/fixtures/*.config
 
 # Windows / editor cruft

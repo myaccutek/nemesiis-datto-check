@@ -286,26 +286,41 @@ Describe 'Shared configuration (redirection.config)' {
             Mock Get-ItemProperty { [pscustomobject]@{ MajorVersion = 10 } } -ParameterFilter { $Path -like '*InetStp' }
         }
 
-        It 'reads applicationHost.config from the shared path when redirection is enabled' {
+        It 'does not read a shared configuration on a network path and keeps IIS in scope' {
             Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
             Mock Read-NemConfigFile { $RedirectXml } -ParameterFilter { $Path -like '*redirection.config' }
-            Mock Read-NemConfigFile { $PoolXml } -ParameterFilter { $Path -eq $SharedConfig }
-            Mock Read-NemConfigFile { throw 'local file must not be read' } -ParameterFilter { $Path -like "$LocalDir*applicationHost.config" }
-            $info = Get-NemIisInfo
-            $info.ConfigRead | Should -BeTrue
-            $info.ConfigSource | Should -Be "shared configuration: $SharedConfig"
-            $info.MajorVersion | Should -Be 10
-            @($info.Pools).Count | Should -Be 4
-        }
-
-        It 'reports ConfigRead false with a note when the shared file cannot be read' {
-            Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
-            Mock Read-NemConfigFile { $RedirectXml } -ParameterFilter { $Path -like '*redirection.config' }
-            Mock Read-NemConfigFile { throw 'Logon failure: unknown user name or bad password.' } -ParameterFilter { $Path -eq $SharedConfig }
+            Mock Read-NemConfigFile { throw 'must not be read' } -ParameterFilter { $Path -like '*applicationHost.config' }
             $info = Get-NemIisInfo
             $info.ConfigRead | Should -BeFalse
-            $info.ConfigNote | Should -Match 'shared configuration'
-            $info.ConfigNote | Should -Match 'Logon failure'
+            $info.ConfigSource | Should -Be "shared configuration: $SharedConfig"
+            $info.ConfigNote | Should -Be 'shared configuration on a network path; not read'
+            Should -Invoke Read-NemConfigFile -Times 0 -Exactly -ParameterFilter { $Path -like '*applicationHost.config' }
+        }
+
+        Context 'shared configuration on a local path' {
+            BeforeAll {
+                $script:LocalShared = 'D:\IISShared\applicationHost.config'
+                $script:LocalRedirectXml = '<configuration><configurationRedirection enabled="true" path="D:\IISShared" /></configuration>'
+            }
+            It 'reads applicationHost.config from the shared path, not the local one' {
+                Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
+                Mock Read-NemConfigFile { $LocalRedirectXml } -ParameterFilter { $Path -like '*redirection.config' }
+                Mock Read-NemConfigFile { $PoolXml } -ParameterFilter { $Path -eq $LocalShared }
+                Mock Read-NemConfigFile { throw 'local file must not be read' } -ParameterFilter { $Path -like "$LocalDir*applicationHost.config" }
+                $info = Get-NemIisInfo
+                $info.ConfigRead | Should -BeTrue
+                $info.ConfigSource | Should -Be "shared configuration: $LocalShared"
+                $info.MajorVersion | Should -Be 10
+                @($info.Pools).Count | Should -Be 4
+            }
+            It 'reports ConfigRead false with a note when the shared file cannot be read' {
+                Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*redirection.config' }
+                Mock Read-NemConfigFile { $LocalRedirectXml } -ParameterFilter { $Path -like '*redirection.config' }
+                Mock Read-NemConfigFile { throw 'The device is not ready.' } -ParameterFilter { $Path -eq $LocalShared }
+                $info = Get-NemIisInfo
+                $info.ConfigRead | Should -BeFalse
+                $info.ConfigNote | Should -Be "Could not read applicationHost.config (shared configuration: $LocalShared): The device is not ready."
+            }
         }
 
         It 'reads the local file when there is no redirection.config' {
@@ -356,6 +371,21 @@ Describe 'Find-NemSystemWebDll scan errors' {
         $scan = Find-NemSystemWebDll -WindowsDir $WinDir
         @($scan.Files).Count | Should -Be 1
         @($scan.ScanErrors).Count | Should -Be 0
+    }
+
+    It 'records an error, not a silent skip, when a Framework folder denies access' {
+        Mock Get-Item { throw [System.UnauthorizedAccessException]'Access to the path is denied.' } -ParameterFilter { $LiteralPath -like '*Framework\v4.0.30319\System.Web.dll' }
+        $scan = Find-NemSystemWebDll -WindowsDir $WinDir
+        @($scan.Files).Count | Should -Be 1
+        @($scan.ScanErrors).Count | Should -Be 1
+        $scan.ScanErrors[0] | Should -Match 'Framework\\v4\.0\.30319\\System\.Web\.dll: Access to the path is denied'
+    }
+
+    It 'records an error when a GAC root denies access' {
+        Mock Get-Item { throw [System.UnauthorizedAccessException]'Access to the path is denied.' } -ParameterFilter { $LiteralPath -like '*Microsoft.NET\assembly\GAC_32\System.Web' }
+        $scan = Find-NemSystemWebDll -WindowsDir $WinDir
+        @($scan.ScanErrors).Count | Should -Be 1
+        $scan.ScanErrors[0] | Should -Match 'GAC_32\\System\.Web: Access to the path is denied'
     }
 
     It 'records an error when a GAC folder cannot be enumerated' {
@@ -416,9 +446,12 @@ Describe 'Get-NemWorkerState' {
             $w = Get-FakeWorker $true @(Get-FakeLoadedModule -Leaf 'System.Web.ni.dll' -Version $null -Created ([datetime]'2026-12-01'))
             (Get-NemWorkerState -Worker $w -OsBuild 14393).Stale | Should -BeFalse
         }
-        It 'does not use the fallback when modules were read' {
-            $r = Get-NemWorkerState -Worker (Get-FakeWorker $true @()) -OsBuild 14393 -NewestInstallTime ([datetime]'2026-12-09')
-            $r.Stale | Should -BeFalse
+        It 'is stale when a loaded module file could not be read at all' {
+            $module = Get-FakeLoadedModule -Leaf 'System.Web.dll' -Version $null -Created $null
+            $module | Add-Member -NotePropertyName Note -NotePropertyValue 'Access is denied'
+            $r = Get-NemWorkerState -Worker (Get-FakeWorker $true @($module)) -OsBuild 14393
+            $r.Stale | Should -BeTrue
+            $r.Detail | Should -Be 'System.Web.dll loaded but its file could not be read (Access is denied)'
         }
     }
 
@@ -440,6 +473,36 @@ Describe 'Get-NemWorkerState' {
         It 'is not stale when there is no install time to compare' {
             (Get-NemWorkerState -Worker (Get-FakeWorker $false @()) -OsBuild 14393 -NewestInstallTime $null).Stale | Should -BeFalse
         }
+    }
+}
+
+Describe 'Get-NemModuleFileInfo' {
+    BeforeAll { $script:Win = [Environment]::GetFolderPath('Windows') }
+
+    It 'reads the version and install time of a file under the Windows folder' {
+        $info = Get-NemModuleFileInfo -Path (Join-Path $Win 'System32\kernel32.dll')
+        $info.Version | Should -Not -BeNullOrEmpty
+        $info.Created | Should -Not -BeNullOrEmpty
+        $info.Note | Should -BeNullOrEmpty
+    }
+    It 'does not read <Name>' -TestCases @(
+        @{ Name = 'a UNC path';                Path = '\\fileserver.example\share\System.Web.dll' }
+        @{ Name = 'a path outside Windows';    Path = 'C:\inetpub\wwwroot\bin\System.Web.dll' }
+        @{ Name = 'a path escaping with ..';   Path = '{WIN}\..\inetpub\System.Web.dll' }
+        @{ Name = 'a sibling folder name';     Path = '{WIN}Old\System.Web.dll' }
+    ) {
+        Mock Get-Item { throw 'must not be read' }
+        $info = Get-NemModuleFileInfo -Path $Path.Replace('{WIN}', $Win)
+        $info.Version | Should -BeNullOrEmpty
+        $info.Created | Should -BeNullOrEmpty
+        $info.Note | Should -Be 'outside the Windows folder; not read'
+        Should -Invoke Get-Item -Times 0 -Exactly
+    }
+    It 'notes why a missing file could not be read' {
+        $info = Get-NemModuleFileInfo -Path (Join-Path $Win 'System32\no-such-file-nemesiis.dll')
+        $info.Version | Should -BeNullOrEmpty
+        $info.Created | Should -BeNullOrEmpty
+        $info.Note | Should -Not -BeNullOrEmpty
     }
 }
 
@@ -510,7 +573,7 @@ Describe 'Get-NemKbAdvice (MSRC December 2026 CVRF)' {
         @{ Os = 'Win11 26H1, 4.8.1';        OsBuild = 28000; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'KB5137297 (4.8.1)' }
         @{ Os = 'Win11 26H1, 3.5';          OsBuild = 28000; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'KB5138063 (3.5)' }
         @{ Os = 'Win11 26H1, both';         OsBuild = 28000; Is26H2 = $false; Need = @('3.5', '4.8.1'); Have = @('3.5', '4.8.1'); Expected = 'KB5137297 (4.8.1); KB5138063 (3.5)' }
-        @{ Os = 'Win11 23H2';               OsBuild = 22631; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'KB5137286 (3.5 + 4.8.1)' }
+        @{ Os = 'Win11 23H2';               OsBuild = 22631; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = "KB5137286 (listed by MSRC; Microsoft's KB page may not be updated yet)" }
         @{ Os = 'Server 2022, 4.8.1';       OsBuild = 20348; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'KB5137284 (3.5 + 4.8.1)' }
         @{ Os = 'Server 2022, 4.8';         OsBuild = 20348; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137287 (3.5 + 4.8)' }
         @{ Os = 'Win10 22H2, 4.8';          OsBuild = 19045; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137288 (3.5 + 4.8)' }
@@ -1023,17 +1086,18 @@ Describe 'Invoke-NemMain (all host access mocked)' {
         (Invoke-NemMain -Detailed $true).ExitCode | Should -Be 1
     }
 
-    It 'treats IIS as in scope with a note when the shared configuration cannot be read' {
+    It 'treats IIS as in scope with a note when the shared configuration is on a network path' {
         Mock Get-NemIisInfo {
             [pscustomobject]@{
                 Present = $true; Status = 'Running'; MajorVersion = 10; ConfigRead = $false; Pools = @()
                 ConfigSource = 'shared configuration: \\fileserver.example\iisconfig\applicationHost.config'
-                ConfigNote = 'Could not read applicationHost.config (shared configuration: \\fileserver.example\iisconfig\applicationHost.config): Logon failure'
+                ConfigNote = 'shared configuration on a network path; not read'
             }
         }
         $run = Invoke-NemMain -Detailed $false
         ($run.Lines | Where-Object { $_ -like 'STATUS=*' }) | Should -BeLike 'STATUS=VULNERABLE_UNPATCHED*'
         $run.Lines | Should -Contain 'In scope      : yes'
-        ($run.Lines -join "`n") | Should -Match 'Note          : Could not read applicationHost.config \(shared configuration'
+        $run.Lines | Should -Contain 'IIS config    : shared configuration: \\fileserver.example\iisconfig\applicationHost.config'
+        $run.Lines | Should -Contain 'Note          : shared configuration on a network path; not read'
     }
 }
