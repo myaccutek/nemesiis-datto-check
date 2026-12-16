@@ -15,8 +15,8 @@
           update. No check of its own: the CVE-2026-105519 builds are later,
           so the same build check covers it.
     The .NET update and the Windows update are both required; neither includes
-    the other. Both need a full Windows restart, not just an IIS reset. (The
-    Server 2025 hotpatch takes effect without one.)
+    the other. Both need a full Windows restart, not just an IIS reset. (A
+    hotpatch takes effect without one.)
 
     Strategy:
       1. Relaunch in 64-bit PowerShell if Datto started us as 32-bit on a 64-bit
@@ -31,15 +31,15 @@
          incomplete.
       5. Compare the Windows build with the minimum for this OS. Server 2025
          and Windows 11 24H2 share build 26100, so InstallationType tells them
-         apart. Hotpatched Server 2025 has its own, lower build track: it passes
-         only when the hotpatch itself is found.
+         apart. Hotpatched hosts have their own, lower build track: they pass
+         on it only when the host is enrolled in hotpatching and the installed
+         hotpatch is the running build.
       6. Check each w3wp.exe for an old System.Web.dll still in memory: from its
          loaded modules where they can be read, otherwise by comparing its
          start time with the install time of the newest System.Web.dll.
       7. Look for a fix that is installed but waiting for a restart: the
-         Windows pending-reboot flags, a System.Web.dll replacement in
-         PendingFileRenameOperations, or a kernel file on disk that is newer
-         than the running build.
+         Component Based Servicing and Windows Update reboot flags, or a
+         System.Web.dll replacement in PendingFileRenameOperations.
       8. Pick one verdict and, if asked, record it in a Datto UDF straight
          away (before the diagnostic block is built, so a later error cannot
          skip it).
@@ -64,24 +64,28 @@
     one. Add new codes after the highest.
       0  PATCHED                   Every System.Web.dll and the Windows build
                                    are at or above the fixed builds.
-      0  NOT_AFFECTED_PLATFORM     No System.Web workload on this host.
+      0  NOT_AFFECTED_PLATFORM     No System.Web workload on this host. With IIS
+                                   installed, the Windows build is also at or
+                                   above the fixed build.
       1  VULNERABLE_UNPATCHED      A System.Web.dll or the Windows build is
                                    below the fixed build.
-      2  NO_FIX_AVAILABLE_REVIEW   Server 2012/2012 R2 or older, in scope, but
-                                   IIS + ASP.NET could not be confirmed (IIS
-                                   config not readable, or only Exchange or
-                                   SharePoint was detected).
+      2  NO_FIX_AVAILABLE_REVIEW   Server 2012/2012 R2 or older with IIS,
+                                   Exchange or SharePoint, but no confirmed
+                                   ASP.NET app pool.
       3  UNKNOWN                   Incomplete scan, no or unrecognised
-                                   System.Web.dll, unreadable Windows build,
-                                   or the check failed.
+                                   System.Web.dll, unreadable Windows build
+                                   (also for IIS without ASP.NET), or the
+                                   check failed.
       4  PATCHED_PENDING_RESTART   Patched on disk, no Windows reboot pending,
                                    but a w3wp.exe still has the old DLL.
-      5  PENDING_REBOOT            A fix is staged but not active: Windows has
-                                   a reboot pending and the Windows build or
-                                   System.Web is still below the fixed build.
-      6  UNVERIFIED                .NET is patched, but the fix table has no
-                                   confirmed minimum build for this Windows
-                                   version (for example Windows 11 23H2).
+      5  PENDING_REBOOT            A fix is staged but not active. For the
+                                   Windows build only the Component Based
+                                   Servicing and Windows Update reboot flags
+                                   count, not a pending file rename.
+      6  UNVERIFIED                .NET is patched (or IIS has no ASP.NET), but
+                                   the fix table has no confirmed minimum build
+                                   for this Windows version (for example
+                                   Windows 11 23H2).
       7  UNPATCHABLE_NO_VENDOR_FIX Server 2012/2012 R2 or older with IIS and
                                    ASP.NET: retire, isolate, or remove IIS.
       8  OS_BUILD_BEHIND_NO_ASPNET IIS without ASP.NET, and the Windows build
@@ -106,10 +110,10 @@
       NemesIISConfigUrl  String  blank = built-in fix table. An https:// URL
                             of a JSON fix table (nemesiis-fixtable.json). It
                             must answer directly: redirects are not followed.
-                            15 seconds and 1 MB at most. If the download or
-                            the JSON is bad, older than the built-in table, or
-                            has any lower minimum, the built-in table is used
-                            and the diagnostic says so.
+                            15 seconds and 64 KB at most. It can only raise
+                            minimums and change texts of the built-in table.
+                            If anything is wrong with it, the built-in table
+                            is used and the diagnostic says so.
       GITHUB_PAT    Datto variable, optional. Sent as "Authorization: token"
                             to api.github.com and raw.githubusercontent.com
                             only, and never printed. Use a fine-grained,
@@ -125,9 +129,10 @@
       3. Publish the JSON for NemesIISConfigUrl, or update the component.
       OsBuild keys: "20348", or "26100-server" / "26100-client" when servers and
       clients share a build number. MinimumUbr null means "not confirmed" and
-      reports UNVERIFIED. Hotpatch is a second, lower minimum that counts only
-      when that hotpatch is installed. Lowering a minimum needs a component
-      update: a downloaded table may only raise it.
+      reports UNVERIFIED. Hotpatch is a second, lower minimum for hosts enrolled
+      in hotpatching, with the KB of each known hotpatch build.
+      Adding an OS or key, filling in a null, or lowering a minimum needs a
+      component update: a downloaded table cannot do it.
 #>
 [CmdletBinding()]
 param(
@@ -252,7 +257,7 @@ function Get-NemBuiltInTableJson {
     param()
     return @'
 {
-  "TableVersion": "2026-12-16",
+  "TableVersion": "2026-12-17",
   "DotNet": {
     "3.5": { "Default": "2.0.50727.9192", "17763": "2.0.50727.9077", "14393": "2.0.50727.8990" },
     "4.6.2-4.7.2": { "Default": "4.7.4152.0" },
@@ -303,35 +308,38 @@ function Get-NemBuiltInTableJson {
     "26100-server": {
       "MinimumUbr": 34034,
       "Kb": "KB5143580",
-      "Hotpatch": { "MinimumUbr": 33922, "Kb": "KB5143588" },
+      "Hotpatch": { "MinimumUbr": 33922, "Kb": { "33922": "KB5143588", "33923": "KB5143994" } },
       "Release": "December 2026",
       "Product": "Windows Server 2025",
-      "Source": "support.microsoft.com/kb/5143580 and /5143588 - verified 2026-12-16",
+      "Source": "support.microsoft.com/kb/5143580, /5143588 and /5143994 - verified 2026-12-16",
       "Iis2bleed": "covered by 10.0.26100.34034 (fixed in 10.0.26100.34029); Microsoft does not name it on the hotpatch page"
     },
     "26100-client": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 24H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "26200": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 25H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "26300": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 26H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "28000": {
       "MinimumUbr": 3782,
@@ -415,6 +423,14 @@ function Test-NemTableText {
     return ($Value -is [string] -and $Value -cmatch '^[\x20-\x7E]{1,200}\z' -and $Value -notmatch '<-|->')
 }
 
+function Test-NemTableKey {
+    # A property name that is safe to repeat in a message.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([string]$Name)
+    return ($Name -cmatch '^[A-Za-z0-9.-]{1,40}\z')
+}
+
 function Test-NemTableUbr {
     # A whole JSON number from 1 to 9999999, not a string or a list.
     [CmdletBinding()]
@@ -431,123 +447,135 @@ function Test-NemTableKb {
     return ((Test-NemTableText -Value $Value) -and $Value -cmatch '^KB[0-9]{6,8}( or KB[0-9]{6,8})*\z')
 }
 
-function Get-NemTableProblem {
-    # Why a downloaded table cannot be used; nothing when it is valid.
-    #   - Every key of the built-in table must be present, so a truncated file
-    #     can never silently drop a check.
-    #   - Values must be plain values of the right type: a list would pass a
-    #     text comparison and then break the check itself.
-    #   - It must not be older than the built-in table or lower any minimum, so
-    #     a stale or tampered file can never weaken the check.
+function Test-NemTableTooLarge {
+    # More than Limit keys and list items in total? Walked with a stack, not
+    # recursion, and stopped as soon as the limit is passed.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][object]$Table, [int]$Limit = 1000)
+    $count = 0
+    $stack = New-Object -TypeName System.Collections.Stack
+    $stack.Push($Table)
+    while ($stack.Count -gt 0) {
+        $node = $stack.Pop()
+        $children = @()
+        if ($node -is [System.Management.Automation.PSCustomObject]) { $children = @($node.PSObject.Properties) }
+        elseif ($node -is [array]) { $children = $node }
+        $count += $children.Count
+        if ($count -gt $Limit) { return $true }
+        foreach ($child in $children) {
+            if ($node -is [array]) { $stack.Push($child) } else { $stack.Push($child.Value) }
+        }
+    }
+    return $false
+}
+
+function Get-NemValueProblem {
+    # Why one downloaded value may not replace its built-in value; nothing when
+    # it may. Minimums can only go up, and KB numbers can only be added.
     [CmdletBinding()]
     [OutputType([string])]
-    param([AllowNull()][object]$Table)
-
-    $builtIn = Get-NemBuiltInTable
-    foreach ($name in 'TableVersion', 'DotNet', 'OsBuild', 'DotNetKb') {
-        if ($null -eq $Table -or $null -eq $Table.PSObject.Properties[$name]) { return ('{0} is missing' -f $name) }
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowNull()][object]$BuiltIn,
+        [AllowNull()][object]$Value
+    )
+    if ($null -eq $BuiltIn) {
+        if ($null -ne $Value) { return ('{0} is not confirmed in the built-in table' -f $Path) }
+        return
     }
-
-    $date = [datetime]::MinValue
-    if (-not (Test-NemTableText -Value $Table.TableVersion) -or
-        -not [datetime]::TryParseExact($Table.TableVersion, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture,
-            [System.Globalization.DateTimeStyles]::None, [ref]$date)) {
-        return 'TableVersion is not a yyyy-MM-dd date'
+    if ($Path -like '*.MinimumUbr') {
+        if (-not (Test-NemTableUbr -Value $Value)) { return ('{0} is not a whole number' -f $Path) }
+        if ($Value -lt $BuiltIn) { return ('{0} {1} is lower than the built-in {2}' -f $Path, $Value, $BuiltIn) }
+        return
     }
-    # yyyy-MM-dd dates sort as text.
-    if ([string]::CompareOrdinal($Table.TableVersion, $builtIn.TableVersion) -lt 0) {
-        return ('TableVersion {0} is older than the built-in {1}' -f $Table.TableVersion, $builtIn.TableVersion)
+    if (-not (Test-NemTableText -Value $Value)) { return ('{0} is not plain text of 1 to 200 characters' -f $Path) }
+
+    if ($Path -eq 'TableVersion') {
+        $date = [datetime]::MinValue
+        if (-not [datetime]::TryParseExact($Value, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::None, [ref]$date)) {
+            return 'TableVersion is not a yyyy-MM-dd date'
+        }
+        # yyyy-MM-dd dates sort as text.
+        if ([string]::CompareOrdinal($Value, $BuiltIn) -lt 0) { return ('TableVersion {0} is older than the built-in {1}' -f $Value, $BuiltIn) }
     }
-
-    foreach ($section in 'DotNet', 'OsBuild', 'DotNetKb') {
-        foreach ($property in $Table.$section.PSObject.Properties) {
-            # Checked first: the messages below repeat the key.
-            if ($property.Name -cnotmatch '^[A-Za-z0-9.-]{1,40}\z') { return ('{0} has an invalid key name' -f $section) }
+    elseif ($Path -like 'DotNet.*') {
+        # The version must also stay in the .NET family it is listed under.
+        $version = $null
+        if ($Value -notmatch '^[0-9]+(\.[0-9]+){3}\z' -or -not [version]::TryParse($Value, [ref]$version) -or
+            (Get-NemDllFamily -Version $version) -ne (Get-NemDllFamily -Version $BuiltIn)) {
+            return ('{0} is not a valid build for this .NET family' -f $Path)
         }
-        foreach ($key in $builtIn.$section.PSObject.Properties.Name) {
-            if ($null -eq (Get-NemMember -InputObject $Table.$section -Name $key)) { '{0}.{1} is missing' -f $section, $key }
-        }
+        if ($version -lt [version]$BuiltIn) { return ('{0} {1} is lower than the built-in {2}' -f $Path, $version, $BuiltIn) }
     }
-
-    foreach ($family in $Table.DotNet.PSObject.Properties) {
-        if ($null -eq (Get-NemMember -InputObject $family.Value -Name 'Default')) {
-            'DotNet.{0}.Default is missing' -f $family.Name
-            continue
-        }
-        $builtInFamily = Get-NemMember -InputObject $builtIn.DotNet -Name $family.Name
-        foreach ($entry in $family.Value.PSObject.Properties) {
-            if ($entry.Name -cnotmatch '^[A-Za-z0-9.-]{1,40}\z') { return ('DotNet.{0} has an invalid key name' -f $family.Name) }
-            # The version must also belong to the family it is listed under.
-            $version = $null
-            if (-not (Test-NemTableText -Value $entry.Value) -or $entry.Value -notmatch '^[0-9]+(\.[0-9]+){3}\z' -or
-                -not [version]::TryParse($entry.Value, [ref]$version) -or (Get-NemDllFamily -Version $version) -ne $family.Name) {
-                'DotNet.{0}.{1} is not a valid {0} build' -f $family.Name, $entry.Name
-                continue
-            }
-            # A key the built-in table does not have replaces its Default.
-            $floor = Get-NemMember -InputObject $builtInFamily -Name $entry.Name
-            if (-not $floor) { $floor = Get-NemMember -InputObject $builtInFamily -Name 'Default' }
-            if ($floor -and $version -lt [version]$floor) {
-                'DotNet.{0}.{1} {2} is lower than the built-in {3}' -f $family.Name, $entry.Name, $version, $floor
-            }
-        }
+    elseif ($Path -match '\.Kb(\.[0-9]+)?$') {
+        if (-not (Test-NemTableKb -Value $Value)) { return ('{0} is not a KB number' -f $Path) }
+        $missing = @($BuiltIn -split ' or ' | Where-Object { ($Value -split ' or ') -notcontains $_ })
+        if ($missing.Count -gt 0) { return ('{0} no longer names the built-in {1}' -f $Path, ($missing -join ', ')) }
     }
+}
 
-    foreach ($os in $Table.OsBuild.PSObject.Properties) {
-        $entry = $os.Value
-        if ($null -eq $entry -or $null -eq $entry.PSObject.Properties['MinimumUbr']) {
-            'OsBuild.{0}.MinimumUbr is missing' -f $os.Name
-            continue
-        }
-        foreach ($name in 'Product', 'Release') {
-            if (-not (Test-NemTableText -Value $entry.$name)) { 'OsBuild.{0}.{1} is missing or not plain text' -f $os.Name, $name }
-        }
-        foreach ($name in 'Note', 'Iis2bleed', 'Source') {
-            if ($null -ne $entry.$name -and -not (Test-NemTableText -Value $entry.$name)) { 'OsBuild.{0}.{1} is not plain text' -f $os.Name, $name }
-        }
-        # A "20348-server" key would take the place of the built-in "20348".
-        $floor = Get-NemMember -InputObject $builtIn.OsBuild -Name $os.Name
-        if ($null -eq $floor) { $floor = Get-NemMember -InputObject $builtIn.OsBuild -Name ($os.Name -replace '-(server|client)$', '') }
+function Merge-NemFixTable {
+    # Walk the built-in table and take each value from the downloaded one. The
+    # result has exactly the keys of the built-in table, so a download can
+    # never add an entry. Missing or unacceptable values go to Problem (the
+    # caller then rejects the whole download), unknown keys to Ignored.
+    [CmdletBinding()]
+    [OutputType([pscustomobject], [object[]])]
+    param(
+        [AllowNull()][object]$BuiltIn,
+        [AllowNull()][object]$Candidate,
+        [AllowEmptyString()][string]$Path = '',
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Problem,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Ignored
+    )
+    $lists = @{ Problem = $Problem; Ignored = $Ignored }
 
-        if ($null -eq $entry.MinimumUbr) {
-            # Not confirmed: reported as UNVERIFIED.
-            if ($null -ne $floor -and $null -ne $floor.MinimumUbr) { 'OsBuild.{0}.MinimumUbr is empty but the built-in table has {1}' -f $os.Name, $floor.MinimumUbr }
-            continue
+    if ($BuiltIn -is [System.Management.Automation.PSCustomObject]) {
+        $prefix = $(if ($Path) { "$Path." } else { '' })
+        if ($Candidate -isnot [System.Management.Automation.PSCustomObject]) {
+            $Problem.Add(('{0} is not an object' -f $(if ($Path) { $Path } else { 'the table' })))
+            return
         }
-        if (-not (Test-NemTableKb -Value $entry.Kb)) { 'OsBuild.{0}.Kb is not a KB number' -f $os.Name }
-        if (-not (Test-NemTableUbr -Value $entry.MinimumUbr)) { 'OsBuild.{0}.MinimumUbr is not a whole number' -f $os.Name }
-        elseif ($null -ne $floor -and $entry.MinimumUbr -lt $floor.MinimumUbr) {
-            'OsBuild.{0}.MinimumUbr {1} is lower than the built-in {2}' -f $os.Name, $entry.MinimumUbr, $floor.MinimumUbr
-        }
-        if ($null -eq $entry.Hotpatch) { continue }
-        if (-not (Test-NemTableUbr -Value $entry.Hotpatch.MinimumUbr) -or -not (Test-NemTableKb -Value $entry.Hotpatch.Kb)) {
-            'OsBuild.{0}.Hotpatch needs a whole MinimumUbr and a KB number' -f $os.Name
-        }
-        elseif ($null -ne $floor -and $null -eq $floor.Hotpatch -and $entry.Hotpatch.MinimumUbr -lt $floor.MinimumUbr) {
-            'OsBuild.{0}.Hotpatch is lower than the built-in minimum {1}' -f $os.Name, $floor.MinimumUbr
-        }
-        elseif ($null -ne $floor -and $null -ne $floor.Hotpatch -and $entry.Hotpatch.MinimumUbr -lt $floor.Hotpatch.MinimumUbr) {
-            'OsBuild.{0}.Hotpatch.MinimumUbr {1} is lower than the built-in {2}' -f $os.Name, $entry.Hotpatch.MinimumUbr, $floor.Hotpatch.MinimumUbr
-        }
-    }
-
-    foreach ($os in $Table.DotNetKb.PSObject.Properties) {
-        foreach ($entry in @($os.Value)) {
-            if ($null -eq $entry -or -not (Test-NemTableKb -Value $entry.Kb)) {
-                'DotNetKb.{0} has an entry without a KB number' -f $os.Name
-                continue
-            }
-            $text = @($entry.For, $entry.Release)
-            if ($null -ne $entry.Note) { $text += , $entry.Note }
-            # Need, Have and HaveNot are the only lists: each item is checked.
-            foreach ($name in 'Need', 'Have', 'HaveNot') {
-                if ($null -ne $entry.$name) { $text += @($entry.$name) }
-            }
-            foreach ($value in $text) {
-                if (-not (Test-NemTableText -Value $value)) { 'DotNetKb.{0} has a value that is missing or not plain text' -f $os.Name }
+        foreach ($property in $Candidate.PSObject.Properties) {
+            if ($null -eq $BuiltIn.PSObject.Properties[$property.Name]) {
+                $Ignored.Add($prefix + $(if (Test-NemTableKey -Name $property.Name) { $property.Name } else { '(unreadable key)' }))
             }
         }
+        $merged = [ordered]@{}
+        foreach ($property in $BuiltIn.PSObject.Properties) {
+            $name = $prefix + $property.Name
+            $other = $Candidate.PSObject.Properties[$property.Name]
+            if ($null -eq $other) { $Problem.Add(('{0} is missing' -f $name)) }
+            else { $merged[$property.Name] = Merge-NemFixTable -BuiltIn $property.Value -Candidate $other.Value -Path $name @lists }
+        }
+        return [pscustomobject]$merged
     }
+
+    if ($BuiltIn -is [array]) {
+        if ($Candidate -isnot [array]) {
+            $Problem.Add(('{0} is not a list' -f $Path))
+            return
+        }
+        if ($BuiltIn[0] -is [string]) {
+            # Need, Have and HaveNot decide when a KB applies: logic, not text.
+            if (@($Candidate | Where-Object { $_ -isnot [string] }).Count -gt 0 -or ($Candidate -join '|') -cne ($BuiltIn -join '|')) {
+                $Problem.Add(('{0} differs from the built-in list' -f $Path))
+            }
+            return , $BuiltIn
+        }
+        for ($i = $BuiltIn.Count; $i -lt $Candidate.Count; $i++) { $Ignored.Add(('{0}[{1}]' -f $Path, $i)) }
+        $items = for ($i = 0; $i -lt $BuiltIn.Count; $i++) {
+            if ($i -ge $Candidate.Count) { $Problem.Add(('{0}[{1}] is missing' -f $Path, $i)) }
+            else { Merge-NemFixTable -BuiltIn $BuiltIn[$i] -Candidate $Candidate[$i] -Path ('{0}[{1}]' -f $Path, $i) @lists }
+        }
+        return , @($items)
+    }
+
+    $reason = Get-NemValueProblem -Path $Path -BuiltIn $BuiltIn -Value $Candidate
+    if ($reason) { $Problem.Add($reason) }
+    return $Candidate
 }
 
 function Get-NemUrlText {
@@ -555,7 +583,7 @@ function Get-NemUrlText {
     # clock, name lookup and body included: Invoke-RestMethod -TimeoutSec does
     # not cover a server that sends the body a few bytes at a time. Redirects
     # are refused (they could leave https or leave GitHub), and so is a body
-    # over 1 MB. Throws on any failure.
+    # over 64 KB. Throws on any failure.
     [CmdletBinding()]
     [OutputType([string])]
     param(
@@ -568,7 +596,7 @@ function Get-NemUrlText {
     $handler.AllowAutoRedirect = $false
     $client = New-Object -TypeName System.Net.Http.HttpClient -ArgumentList $handler
     try {
-        $client.MaxResponseContentBufferSize = 1MB
+        $client.MaxResponseContentBufferSize = 64KB
         $null = $client.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', 'NemesIIS-Check')
         foreach ($name in $Header.Keys) {
             $null = $client.DefaultRequestHeaders.TryAddWithoutValidation($name, [string]$Header[$name])
@@ -582,8 +610,9 @@ function Get-NemUrlText {
         }
         $response = $request.Result
         if (-not $response.IsSuccessStatusCode) {
-            $hint = $(if ([int]$response.StatusCode -ge 300 -and [int]$response.StatusCode -lt 400) { ' (redirects are not followed)' } else { '' })
-            throw ('the server answered HTTP {0}{1}' -f [int]$response.StatusCode, $hint)
+            $status = [int]$response.StatusCode
+            $hint = $(if ($status -ge 300 -and $status -lt 400) { ' (redirects are not followed)' } else { '' })
+            throw ('the server answered HTTP {0}{1}' -f $status, $hint)
         }
         # Already buffered by GetAsync, so this does not wait on the network.
         return [System.Text.Encoding]::UTF8.GetString($response.Content.ReadAsByteArrayAsync().Result)
@@ -594,7 +623,8 @@ function Get-NemUrlText {
 }
 
 function Get-NemFixTable {
-    # The table to use, and where it came from. Any problem with the download
+    # The table to use, and where it came from. A download can only raise
+    # minimums and change texts (see Merge-NemFixTable). Any problem with it
     # falls back to the built-in table: it never fails the check.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -602,7 +632,8 @@ function Get-NemFixTable {
         [AllowNull()][AllowEmptyString()][string]$Url,
         [AllowNull()][AllowEmptyString()][string]$Token
     )
-    $result = [pscustomobject]@{ Table = (Get-NemBuiltInTable); Source = 'built-in'; Note = $null }
+    $builtIn = Get-NemBuiltInTable
+    $result = [pscustomobject]@{ Table = $builtIn; Source = 'built-in'; Note = $null }
     $cleanUrl = ConvertTo-NemCleanVariable -Value $Url
     if ($cleanUrl -eq '') { return $result }
     $cleanToken = ConvertTo-NemCleanVariable -Value $Token
@@ -620,12 +651,21 @@ function Get-NemFixTable {
             $headers['Authorization'] = 'token {0}' -f $cleanToken
         }
         $text = Get-NemUrlText -Uri $uri -Header $headers
+        if ($text.Length -gt 64KB) { throw 'the file is larger than 64 KB' }
         try { $table = ConvertFrom-Json -InputObject $text.TrimStart([char]0xFEFF) -ErrorAction Stop }
         catch { throw 'the file is not valid JSON' }
-        $problems = @(Get-NemTableProblem -Table $table)
+        if (Test-NemTableTooLarge -Table $table) { throw 'the file has more than 1000 entries' }
+        $problems = New-Object -TypeName System.Collections.Generic.List[string]
+        $ignored = New-Object -TypeName System.Collections.Generic.List[string]
+        $merged = Merge-NemFixTable -BuiltIn $builtIn -Candidate $table -Problem $problems -Ignored $ignored
         if ($problems.Count -gt 0) { throw ('the file failed validation: {0}' -f $problems[0]) }
 
-        $result.Table = $table
+        $result.Table = $merged
+        if ($ignored.Count -gt 0) {
+            $shown = @($ignored | Select-Object -First 10) -join ', '
+            $more = $(if ($ignored.Count -gt 10) { ' and {0} more' -f ($ignored.Count - 10) } else { '' })
+            $result.Note = 'Downloaded fix table: ignored keys that the built-in table does not have: {0}{1}' -f $shown, $more
+        }
         # Host and path only: a query string can carry a secret.
         $result.Source = 'https://{0}{1}' -f $uri.Host, $uri.AbsolutePath
     }
@@ -747,7 +787,7 @@ function Get-NemOsBuildState {
     #   UNKNOWN               the build or UBR could not be read
     #   NO_FIX                Server 2012 R2 or older
     # FixOnDisk: the kernel file is already at the minimum while the running
-    # build is not, so the update is installed and waiting for a restart.
+    # build is not. Reported as a note; it does not change the verdict.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
@@ -764,6 +804,7 @@ function Get-NemOsBuildState {
         Kb        = $null
         Iis2bleed = 'not covered by this check on this OS'
         Detail    = 'the Windows build could not be read'
+        Note      = $null
         FixOnDisk = $false
     }
     if (Test-NemNoFixOsBuild -OsBuild $OsBuild) {
@@ -798,7 +839,8 @@ function Get-NemOsBuildState {
     $result.Kb = Format-NemKbText -Release $entry.Release -Kb $entry.Kb -Product $entry.Product
     $hotpatch = $entry.Hotpatch
     if ($hotpatch) {
-        $result.Kb += '; or hotpatch {0} (10.0.{1}.{2}) or any later hotpatch, if this server is enrolled in hotpatching' -f $hotpatch.Kb, $OsBuild, $hotpatch.MinimumUbr
+        $kb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$hotpatch.MinimumUbr)
+        $result.Kb += '; or hotpatch 10.0.{0}.{1}{2} or any later hotpatch, if this host is enrolled in hotpatching' -f $OsBuild, $hotpatch.MinimumUbr, $(if ($kb) { " ($kb)" })
     }
     $revision = 0
     if (-not [int]::TryParse([string]$Ubr, [ref]$revision)) { return $result }
@@ -808,11 +850,18 @@ function Get-NemOsBuildState {
         return $result
     }
     # The hotpatch track has lower build numbers, so its minimum only counts
-    # with proof of the hotpatch: an unpatched standard build can be above it.
-    if ($hotpatch -and $revision -ge [int]$hotpatch.MinimumUbr -and (Test-NemHotpatch -Kb $hotpatch.Kb -Ubr $revision)) {
-        $result.State = 'PATCHED'
-        $result.Required = '10.0.{0}.{1} (hotpatch {2})' -f $OsBuild, $hotpatch.MinimumUbr, $hotpatch.Kb
-        return $result
+    # for an enrolled host whose running build is an installed hotpatch: an
+    # unpatched standard build can be above it.
+    if ($hotpatch -and $revision -ge [int]$hotpatch.MinimumUbr) {
+        $enrolled = Test-NemHotpatchEnrolled -InstallationType $InstallationType
+        $kb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$revision)
+        if ($enrolled -and (Test-NemHotpatch -Kb $kb -Ubr $revision)) {
+            $result.State = 'PATCHED'
+            $result.Required = '10.0.{0}.{1} (hotpatch track)' -f $OsBuild, $hotpatch.MinimumUbr
+            return $result
+        }
+        $result.Note = $(if ($enrolled) { 'Enrolled in hotpatching, but the running build is not an installed hotpatch: standard minimum used' }
+            else { 'Hotpatch enrollment not confirmed on this host: standard minimum used. Arc-enrolled Server 2025 Standard/Datacenter can only be confirmed in Azure' })
     }
     $result.State = 'VULNERABLE'
     $result.FixOnDisk = ($null -ne $KernelVersion -and $KernelVersion.Build -eq $OsBuild -and $KernelVersion.Revision -ge $minimum)
@@ -958,9 +1007,10 @@ function Get-NemWorkerState {
 
 function Get-NemVerdict {
     # Apply the verdict precedence:
-    #   1 not in scope -> OS_BUILD_BEHIND_NO_ASPNET when IIS is installed and
-    #     the OS build is below its fix, otherwise NOT_AFFECTED_PLATFORM
-    #     (unpatched DLLs still noted)
+    #   1 not in scope -> NOT_AFFECTED_PLATFORM (unpatched DLLs still noted).
+    #     With IIS installed the OS build still has to pass: below its fix ->
+    #     OS_BUILD_BEHIND_NO_ASPNET, unreadable -> UNKNOWN, no confirmed
+    #     minimum -> UNVERIFIED, no-fix OS -> NO_FIX_AVAILABLE_REVIEW
     #   2 Server 2012/R2 or older -> UNPATCHABLE_NO_VENDOR_FIX when IIS with
     #     ASP.NET is confirmed, otherwise NO_FIX_AVAILABLE_REVIEW
     #   3 a DLL or the OS build below its fix -> PENDING_REBOOT when every
@@ -1005,9 +1055,25 @@ function Get-NemVerdict {
     }
     $osVulnerable = ($OsState -eq 'VULNERABLE')
 
-    if (-not $InScope -and $IisPresent -and $osVulnerable) {
-        $verdict = 'OS_BUILD_BEHIND_NO_ASPNET'
-        $reason  = 'IIS present without ASP.NET; OS below the Dec 10 build. iis2bleed (CVE-2026-145705) memory disclosure risk, lower priority. Install the latest cumulative update and restart.'
+    if (-not $InScope -and $IisPresent -and $OsState -ne 'PATCHED') {
+        switch ($OsState) {
+            'VULNERABLE' {
+                $verdict = 'OS_BUILD_BEHIND_NO_ASPNET'
+                $reason  = 'IIS present without ASP.NET; OS below the Dec 10 build. iis2bleed (CVE-2026-145705) memory disclosure risk, lower priority. Install the latest cumulative update and restart.'
+            }
+            'NO_FIX' {
+                $verdict = 'NO_FIX_AVAILABLE_REVIEW'
+                $reason  = 'IIS present without ASP.NET on Server 2012/2012 R2 or older: no fix published, lower priority; isolate, retire or upgrade'
+            }
+            'UNKNOWN' {
+                $verdict = 'UNKNOWN'
+                $reason  = 'IIS present without ASP.NET, lower priority; the Windows build could not be read'
+            }
+            default {
+                $verdict = 'UNVERIFIED'
+                $reason  = 'IIS present without ASP.NET, lower priority; no confirmed CVE-2026-105519 minimum for OS build {0}' -f $OsCurrent
+            }
+        }
     }
     elseif (-not $InScope) {
         $verdict = 'NOT_AFFECTED_PLATFORM'
@@ -1249,17 +1315,45 @@ function Get-NemOsInfo {
     }
 }
 
+function Test-NemHotpatchEnrolled {
+    # Is this host enrolled in hotpatching, by a signal Microsoft documents?
+    #   Server  Windows Server Datacenter: Azure Edition, where "Hotpatch is
+    #           already enabled by default". OperatingSystemSKU 407.
+    #           https://learn.microsoft.com/windows-server/get-started/enable-hotpatch-azure-arc-enabled-servers
+    #           https://learn.microsoft.com/windows/win32/cimwin32prov/win32-operatingsystem
+    #   Client  "If AllowRebootlessUpdates is set to 1, the device is enrolled".
+    #           https://learn.microsoft.com/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates
+    #           That page reads the value from the event log. Update policies are
+    #           stored under PolicyManager\current\device\Update:
+    #           https://techcommunity.microsoft.com/blog/intunecustomersuccess/troubleshooting-windows-feature-updates-in-microsoft-intune/4401828
+    # Arc-enrolled Server 2025 Standard/Datacenter is not recognised: Microsoft
+    # documents its enrollment status only in Azure. Any error means "no".
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyString()][string]$InstallationType)
+    if ($InstallationType -like 'Server*') {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
+        return ($null -ne $os -and $os.OperatingSystemSKU -eq 407)
+    }
+    if ($InstallationType -eq 'Client') {
+        $policy = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Update' -Name AllowRebootlessUpdates -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.AllowRebootlessUpdates -eq 1)
+    }
+    return $false
+}
+
 function Test-NemHotpatch {
-    # Is this host running the given hotpatch or a later one? Two proofs:
-    #   - The component store has an installed hotpatch package for the running
-    #     UBR. It is named by build, not by KB (Package_for_HotpatchFix_33922),
-    #     and a later hotpatch can replace the KB entry of an earlier one.
-    #   - Get-HotFix lists the KB.
-    # The caller checks the UBR. Any error means "not proven".
+    # Is the running build an installed hotpatch? Both proofs are tied to the
+    # running UBR, so a KB entry left from an earlier hotpatch proves nothing
+    # once the host has moved to a standard build.
+    #   - The component store has that hotpatch package installed. It is named
+    #     by build, not by KB: Package_for_HotpatchFix_33922. (Observed on
+    #     Windows 11 26H2; not documented by Microsoft.)
+    #   - Get-HotFix lists the KB the fix table gives for exactly this UBR.
     [CmdletBinding()]
     [OutputType([bool])]
     param(
-        [Parameter(Mandatory = $true)][string]$Kb,
+        [AllowNull()][AllowEmptyString()][string]$Kb,
         [Parameter(Mandatory = $true)][int]$Ubr
     )
     $packages = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
@@ -1267,6 +1361,7 @@ function Test-NemHotpatch {
         $state = Get-ItemProperty -LiteralPath $package.PSPath -Name CurrentState -ErrorAction SilentlyContinue
         if ($state -and $state.CurrentState -eq 112) { return $true }    # 112 = installed
     }
+    if (-not $Kb) { return $false }
     $ids = @($Kb -split ' or ')
     return (@(Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.HotFixID }).Count -gt 0)
 }
@@ -1808,7 +1903,8 @@ function Invoke-NemMain {
             OsRequired      = $osCheck.Required
             RebootPending   = ($rebootFlags.Count -gt 0)
             DllStaged       = (Test-NemDllStaged -Dll $needFix -RebootFlag $rebootFlags -Entry $pendingRename)
-            OsStaged        = ($rebootFlags.Count -gt 0 -or $osCheck.FixOnDisk)
+            # A pending file rename is no evidence of a Windows update.
+            OsStaged        = ($rebootFlags -contains 'Component Based Servicing' -or $rebootFlags -contains 'Windows Update')
         }
         $result = Get-NemVerdict @verdictInput
 
@@ -1819,6 +1915,7 @@ function Invoke-NemMain {
             $notes.Add('Update appears staged: System.Web.dll replacement pending restart')
             if ($result.Verdict -ne 'PENDING_REBOOT') { $result.Reason += ' (update may be staged - restart first)' }
         }
+        if ($osCheck.Note) { $notes.Add($osCheck.Note) }
         if ($osCheck.FixOnDisk) { $notes.Add('Windows update appears staged: ntoskrnl.exe on disk is newer than the running build') }
         if (-not $inScope -and -not $iis.Present -and $osCheck.State -eq 'VULNERABLE') {
             $notes.Add('No IIS, so not in scope for the verdict, but this Windows build is missing the December 2026 IIS/HTTP.sys fixes; install the Windows update')
@@ -1876,6 +1973,7 @@ function Invoke-NemMain {
         $diag.Add(('Exchange      : {0}' -f $(if ($products.Exchange) { 'detected' } else { 'no' })))
         $diag.Add(('SharePoint    : {0}' -f $(if ($products.SharePoint) { 'detected' } else { 'no' })))
         $diag.Add(('In scope      : {0}' -f $(if ($inScope) { 'yes' } else { 'no' })))
+        if ($iis.Present -and -not $inScope) { $diag.Add('ASP.NET       : not found (no managed-code app pool); only the Windows build is checked, lower priority') }
         $diag.Add(('System.Web.dll: {0} found{1}' -f $dlls.Count, $(if ($scanErrors.Count -gt 0) { ' (scan incomplete)' } else { '' })))
         foreach ($d in $dlls) {
             $fixedText = $(if ($d.FixedBuild) { [string]$d.FixedBuild } else { 'none' })

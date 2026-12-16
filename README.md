@@ -17,7 +17,7 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
 - **Scope.** IIS (`W3SVC`) with at least one app pool running managed code
   (v2.0 or v4.0), Exchange 2013+ or SharePoint 2016/2019/SE. ASP.NET Core and
   .NET 5+ are not affected. An IIS host whose pools are all "No Managed Code"
-  is reported as not affected.
+  is not checked for .NET, but its Windows build still has to pass (iis2bleed).
   - A pool without `managedRuntimeVersion` inherits `applicationPoolDefaults`.
     If that is not set either, the IIS default applies: No Managed Code on
     IIS 8.0 and later, v2.0 on IIS 7.x. If the IIS version can't be read, the
@@ -53,22 +53,33 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   | Windows 10 21H2 / 22H2 | 10.0.19044.7943 / 10.0.19045.7943 | KB5143583 | verified |
   | Server 2022 | 10.0.20348.6019 | KB5143584 | verified |
   | Server 2025, standard | 10.0.26100.34034 | KB5143580 | verified |
-  | Server 2025, hotpatch | 10.0.26100.33922 | KB5143588 | verified |
+  | Server 2025, hotpatch track | 10.0.26100.33922 | KB5143588 (later: KB5143994) | verified |
   | Windows 11 24H2 | 10.0.26100.10251 | KB5143579 | verified |
   | Windows 11 25H2 / 26H2 | 10.0.26200.10251 / 10.0.26300.10251 | KB5143579 | verified |
+  | Windows 11 24H2 / 25H2 / 26H2, hotpatch track | revision 10187 on 26100, 26200 and 26300 | KB5143587 | verified |
   | Windows 11 26H1 | 10.0.28000.3782 | KB5143578 | verified |
 
   Verified on 2026-12-16. Any other Windows version (for example Windows 11
   23H2) reports `UNVERIFIED` when .NET is patched.
 
-  - **Server 2025 hotpatch.** Hotpatched servers have their own, lower build
-    numbers. 33922 is not a general minimum: an unpatched standard server can be
-    at 34029. The hotpatch minimum counts only when the hotpatch is found, as
-    KB5143588 in `Get-HotFix` or as an installed `Package_for_HotpatchFix_<UBR>`
-    package for the running build (which also recognises later hotpatches).
-  - **Windows 11 hotpatch.** Not recognised. Hotpatched Windows 11 devices
-    (KB5143587, build revision 10187 and later) are below the standard build and
-    report as behind.
+  - **Hotpatch track.** Hotpatched hosts have their own, lower build numbers.
+    These are not general minimums: an unpatched standard Server 2025 can be at
+    34029, above the hotpatch build. The hotpatch minimum counts only when both
+    are true, otherwise the standard minimum applies:
+    1. The host is enrolled in hotpatching, by a signal Microsoft documents:
+       - Server: [Datacenter: Azure Edition](https://learn.microsoft.com/windows-server/get-started/enable-hotpatch-azure-arc-enabled-servers),
+         where hotpatch is on by default
+         ([`OperatingSystemSKU` 407](https://learn.microsoft.com/windows/win32/cimwin32prov/win32-operatingsystem)).
+       - Windows 11: [`AllowRebootlessUpdates` is 1](https://learn.microsoft.com/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates),
+         read from `HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Update`
+         ([where update policies are stored](https://techcommunity.microsoft.com/blog/intunecustomersuccess/troubleshooting-windows-feature-updates-in-microsoft-intune/4401828)).
+    2. The running build is an installed hotpatch: a
+       `Package_for_HotpatchFix_<UBR>` package in the component store, or
+       `Get-HotFix` lists the KB the fix table has for exactly that UBR.
+  - **Arc-enrolled Server 2025 Standard/Datacenter** is held to the standard
+    minimum even when it is hotpatched, because Microsoft documents its
+    enrollment status only in Azure. Such a server reports as vulnerable until
+    it installs a standard update at or above 34034; a note says why.
   - Server 2025 and Windows 11 24H2 are both build 26100. `InstallationType`
     tells them apart; if it can't be read the build is `UNVERIFIED`.
 - **Pending restart.** Running `w3wp.exe` processes keep the old DLL loaded.
@@ -86,9 +97,9 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   `PATCHED_PENDING_RESTART`; with one pending it is `PENDING_REBOOT`.
 - **Staged update.** `PENDING_REBOOT` means a fix is missing from the running
   system and a restart is outstanding:
-  - Windows build too low: any pending-reboot flag counts (Component Based
-    Servicing, Windows Update or `PendingFileRenameOperations`), and so does an
-    `ntoskrnl.exe` on disk that is already at the minimum build.
+  - Windows build too low: only the Component Based Servicing and Windows
+    Update reboot flags count. With only a `PendingFileRenameOperations` entry
+    the verdict is `VULNERABLE_UNPATCHED`, and the flag is still listed.
   - `System.Web.dll` too low on disk: the Component Based Servicing or Windows
     Update flag counts, or a pending rename that replaces every old copy. An
     unrelated pending rename does not.
@@ -117,14 +128,14 @@ The first matching rule wins.
 | # | Verdict | Detailed code | Datto exit | Meaning |
 | --- | --- | --- | --- | --- |
 | 1 | `OS_BUILD_BEHIND_NO_ASPNET` | 8 | 1 | IIS is installed without ASP.NET app pools, and the Windows build is below the minimum. iis2bleed memory disclosure risk, lower priority. Install the latest cumulative update and restart. |
-| 2 | `NOT_AFFECTED_PLATFORM` | 0 | 0 | No System.Web workload. Any unpatched DLLs are still noted. |
+| 2 | `NOT_AFFECTED_PLATFORM` | 0 | 0 | No System.Web workload and, if IIS is installed, a Windows build at or above the minimum. Any unpatched DLLs are still noted. |
 | 3 | `UNPATCHABLE_NO_VENDOR_FIX` | 7 | 1 (0 if `AlertOnNoFix` is false) | Server 2012/2012 R2 or older with IIS and ASP.NET. No fix published: retire, isolate, or remove IIS. |
-| 4 | `NO_FIX_AVAILABLE_REVIEW` | 2 | 1 (0 if `AlertOnNoFix` is false) | Same OS, but IIS with ASP.NET could not be confirmed (config not readable, or only Exchange or SharePoint detected). |
+| 4 | `NO_FIX_AVAILABLE_REVIEW` | 2 | 1 (0 if `AlertOnNoFix` is false) | Same OS, but IIS with ASP.NET could not be confirmed (no managed app pool, config not readable, or only Exchange or SharePoint detected). |
 | 5 | `PENDING_REBOOT` | 5 | 1 | A fix is staged but not active. Restart Windows, not just IIS. |
 | 6 | `VULNERABLE_UNPATCHED` | 1 | 1 | A `System.Web.dll` or the Windows build is below the fixed build. |
-| 7 | `UNKNOWN` | 3 | 1 | The scan was incomplete, no `System.Web.dll` was found, a version or the Windows build could not be read, or the check failed. |
+| 7 | `UNKNOWN` | 3 | 1 | The scan was incomplete, no `System.Web.dll` was found, a version or the Windows build could not be read, or the check failed. Also for IIS without ASP.NET when the Windows build could not be read. |
 | 8 | `PATCHED_PENDING_RESTART` | 4 | 1 | Patched on disk and no Windows reboot pending, but a `w3wp.exe` still has the old DLL loaded. Restart. |
-| 9 | `UNVERIFIED` | 6 | 1 | .NET is patched, but the fix table has no confirmed minimum build for this Windows version. |
+| 9 | `UNVERIFIED` | 6 | 1 | .NET is patched, or IIS has no ASP.NET, but the fix table has no confirmed minimum build for this Windows version. |
 | 10 | `PATCHED` | 0 | 0 | Every `System.Web.dll` and the Windows build are at or above the fixed builds. |
 
 Never renumber or reuse a code: Datto filters and past records depend on them.
@@ -150,17 +161,20 @@ Every fixed build and KB is data in one table, held in two identical copies:
 `<build>-server` and `<build>-client` keys when servers and clients share a build
 number, as with 26100.
 
-A downloaded table is rejected, and the built-in one used, when:
+**What a downloaded table can do.** It can only raise the minimum builds, name
+additional KBs, and change the texts of keys the built-in table already has. It
+can never lower a minimum, remove or add an entry, or change which .NET family a
+KB applies to. A new Windows version, a new key or a lower minimum needs an
+update of the script in the component.
 
-- its `TableVersion` is older than the built-in one;
-- any minimum build is lower than the built-in value for the same key, or is
-  empty where the built-in table has one;
-- a key of the built-in table is missing;
-- a value has the wrong type (for example a list instead of a number), or a text
-  is longer than 200 characters or not printable ASCII.
-
-The diagnostic says why. So a downloaded table can only make the check stricter.
-If Microsoft ever lowers a minimum, update the script in the component too.
+- Keys that the built-in table does not have are ignored and listed in the
+  diagnostic.
+- The whole download is rejected, and the built-in table used, if a built-in key
+  is missing, a minimum is lower, `TableVersion` is older, a built-in KB number
+  is no longer named, a value has the wrong type, a text is longer than 200
+  characters or not printable ASCII, the file is larger than 64 KB, or it has
+  more than 1000 entries. The diagnostic says why.
+- To name a newer KB, keep the old one: `"KB5143584 or KB1234567"`.
 
 ### .NET KBs by OS
 
@@ -191,7 +205,7 @@ STATUS=VULNERABLE_UNPATCHED - 2 of 4 System.Web.dll below the fixed build; insta
 <-Start Diagnostic->
 Host          : ...
 OS            : ...
-Fix table: built-in 2026-12-16
+Fix table: built-in 2026-12-17
 IIS (W3SVC)   : Running (IIS 10)
 IIS config    : local
 App pools     : 3 total, 2 managed (v2.0/v4.0)
@@ -222,7 +236,7 @@ whitespace and quotes before reading them.
 | `UDFNumber` | String | blank | 1 to 300. Writes `<VERDICT> \| <reason> \| <yyyy-MM-dd>` (max 255 characters) to UDF *N*: value `Custom<N>` under `HKLM\SOFTWARE\CentraStage`, in both the 64-bit and the 32-bit registry view wherever that key exists. Each write is read back, and the diagnostic reports each view as `written+verified` or `FAILED: <reason>`. Blank skips the write; an invalid value is reported but not echoed. |
 | `AlertOnNoFix` | Boolean | true | When false, Server 2012/2012 R2 (codes 2 and 7) does not raise a Datto alert. The UDF is still written. |
 | `FailOnAlert` | Boolean | true | When false, STATUS and the verdict stay the same but the job never ends as failed. `-DetailedExitCode` takes precedence. The UDF is written either way, so leave it true unless you specifically want jobs to always report success. FailOnAlert=false forces exit 0 for every verdict including UNKNOWN and must never be used on a monitor. |
-| `NemesIISConfigUrl` | String | blank | `https://` URL of a JSON fix table. 15 seconds for the whole download, 1 MB at most, redirects not followed. On any problem the built-in table is used and the diagnostic says so. |
+| `NemesIISConfigUrl` | String | blank | `https://` URL of a JSON fix table. 15 seconds for the whole download, 64 KB at most, redirects not followed. On any problem the built-in table is used and the diagnostic says so. |
 | `GITHUB_PAT` | Datto variable | none | Optional. Not needed for a public repo. Otherwise use a fine-grained token with read-only **Contents** access to that one repo and an expiry date: every server that runs the component receives it. Sent only to `api.github.com` and `raw.githubusercontent.com`, never printed. For a private repo use `https://api.github.com/repos/<owner>/<repo>/contents/<path>`. |
 
 The UDF is written as soon as the verdict is known, before the diagnostic block

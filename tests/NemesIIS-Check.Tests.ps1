@@ -1235,7 +1235,10 @@ Describe 'Status codes are stable' {
 }
 
 Describe 'Get-NemOsBuildState' {
-    BeforeAll { Mock Test-NemHotpatch { $false } }
+    BeforeAll {
+        Mock Test-NemHotpatch { $false }
+        Mock Test-NemHotpatchEnrolled { $false }
+    }
 
     It 'build <Build>.<Ubr> (<Type>) is <State>' -TestCases @(
         @{ Build = 14393; Ubr = 9783;  Type = 'Server';      State = 'VULNERABLE' }
@@ -1275,17 +1278,39 @@ Describe 'Get-NemOsBuildState' {
         (Get-NemOsBuildState -OsBuild 20348 -Ubr 99999 -InstallationType 'Server' -FixTable $table).State | Should -Be 'UNVERIFIED'
     }
 
-    It 'Server 2025 at <Ubr> with hotpatch proof <Proof> is <State>' -TestCases @(
-        @{ Ubr = 33922; Proof = $true;  State = 'PATCHED' }
-        @{ Ubr = 33923; Proof = $true;  State = 'PATCHED' }
-        @{ Ubr = 33921; Proof = $true;  State = 'VULNERABLE' }
-        @{ Ubr = 33922; Proof = $false; State = 'VULNERABLE' }
-        @{ Ubr = 34029; Proof = $false; State = 'VULNERABLE' }
+    It '<Build> <Type> at <Ubr>, enrolled <Enrolled>, installed hotpatch <Proof>: <State>' -TestCases @(
+        @{ Build = 26100; Type = 'Server'; Ubr = 33922; Enrolled = $true;  Proof = $true;  State = 'PATCHED' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33923; Enrolled = $true;  Proof = $true;  State = 'PATCHED' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33921; Enrolled = $true;  Proof = $true;  State = 'VULNERABLE' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33922; Enrolled = $true;  Proof = $false; State = 'VULNERABLE' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33922; Enrolled = $false; Proof = $true;  State = 'VULNERABLE' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 34029; Enrolled = $false; Proof = $true;  State = 'VULNERABLE' }
+        @{ Build = 26100; Type = 'Server'; Ubr = 34034; Enrolled = $false; Proof = $false; State = 'PATCHED' }
+        @{ Build = 26100; Type = 'Client'; Ubr = 10187; Enrolled = $true;  Proof = $true;  State = 'PATCHED' }
+        @{ Build = 26200; Type = 'Client'; Ubr = 10187; Enrolled = $true;  Proof = $true;  State = 'PATCHED' }
+        @{ Build = 26300; Type = 'Client'; Ubr = 10191; Enrolled = $true;  Proof = $true;  State = 'PATCHED' }
+        @{ Build = 26300; Type = 'Client'; Ubr = 10191; Enrolled = $false; Proof = $true;  State = 'VULNERABLE' }
+        @{ Build = 26300; Type = 'Client'; Ubr = 10186; Enrolled = $true;  Proof = $true;  State = 'VULNERABLE' }
+        @{ Build = 28000; Type = 'Client'; Ubr = 3781;  Enrolled = $true;  Proof = $true;  State = 'VULNERABLE' }
     ) {
         Mock Test-NemHotpatch { $Proof }
-        $r = Get-NemOsBuildState -OsBuild 26100 -Ubr $Ubr -InstallationType 'Server'
-        $r.State | Should -Be $State
-        $r.Kb | Should -Match 'KB5143580.*KB5143588'
+        Mock Test-NemHotpatchEnrolled { $Enrolled }
+        (Get-NemOsBuildState -OsBuild $Build -Ubr $Ubr -InstallationType $Type).State | Should -Be $State
+    }
+
+    It 'says why the hotpatch minimum was not used' {
+        $r = Get-NemOsBuildState -OsBuild 26100 -Ubr 33922 -InstallationType 'Server'
+        $r.Note | Should -Match 'enrollment not confirmed.*standard minimum used'
+        $r.Required | Should -Match '34034'
+        $r.Kb | Should -Match 'KB5143580.*; or hotpatch 10\.0\.26100\.33922 \(KB5143588\) or any later hotpatch'
+        Mock Test-NemHotpatchEnrolled { $true }
+        (Get-NemOsBuildState -OsBuild 26100 -Ubr 34029 -InstallationType 'Server').Note | Should -Match 'not an installed hotpatch: standard minimum used'
+    }
+
+    It 'names no KB for a raised hotpatch minimum it has no KB for' {
+        $table = Get-NemBuiltInTable
+        $table.OsBuild.'26300'.Hotpatch.MinimumUbr = 10200
+        (Get-NemOsBuildState -OsBuild 26300 -Ubr 10191 -InstallationType 'Client' -FixTable $table).Kb | Should -Match 'hotpatch 10\.0\.26300\.10200 or any later hotpatch'
     }
 
     It 'kernel file <Kernel> over a running 20348.6016 means fix on disk: <Expected>' -TestCases @(
@@ -1308,17 +1333,55 @@ Describe 'Test-NemHotpatch (component store and Get-HotFix mocked)' {
     It 'accepts the KB from Get-HotFix' {
         Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143588' } }
         Test-NemHotpatch -Kb 'KB5143588' -Ubr 33922 | Should -BeTrue
+        Test-NemHotpatch -Kb 'KB1234567 or KB5143588' -Ubr 33922 | Should -BeTrue
     }
-    It 'does not accept another KB' {
+    It 'does not accept another KB, or no KB' {
         Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143580' } }
         Test-NemHotpatch -Kb 'KB5143588' -Ubr 33922 | Should -BeFalse
+        Test-NemHotpatch -Kb $null -Ubr 33922 | Should -BeFalse
     }
     It 'accepts an installed hotpatch package for the running UBR, but not one in state <State>' -TestCases @(@{ State = 64 }, @{ State = 80 }) {
-        Mock Get-ChildItem { [pscustomobject]@{ PSPath = 'HKLM:\x' } } -ParameterFilter { $Path -like '*\Package_for_HotpatchFix_33923~*' }
-        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33923 | Should -BeTrue
-        Test-NemHotpatch -Kb 'KB5143588' -Ubr 34029 | Should -BeFalse
+        Mock Get-ChildItem { [pscustomobject]@{ PSPath = 'HKLM:\x' } } -ParameterFilter { $Path -like '*\Package_for_HotpatchFix_33999~*' }
+        Test-NemHotpatch -Kb $null -Ubr 33999 | Should -BeTrue
+        Test-NemHotpatch -Kb $null -Ubr 34029 | Should -BeFalse
         $script:PackageState = $State
-        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33923 | Should -BeFalse
+        Test-NemHotpatch -Kb $null -Ubr 33999 | Should -BeFalse
+    }
+    It 'a stale KB5143588 entry does not pass 26100.34029, enrolled: <Enrolled>' -TestCases @(@{ Enrolled = $false }, @{ Enrolled = $true }) {
+        Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143588' } }
+        Mock Get-ChildItem { [pscustomobject]@{ PSPath = 'HKLM:\x' } } -ParameterFilter { $Path -like '*\Package_for_HotpatchFix_33922~*' }
+        Mock Test-NemHotpatchEnrolled { $Enrolled }
+        (Get-NemOsBuildState -OsBuild 26100 -Ubr 34029 -InstallationType 'Server').State | Should -Be 'VULNERABLE'
+    }
+}
+
+Describe 'Test-NemHotpatchEnrolled (WMI and registry mocked)' {
+    BeforeEach {
+        $script:Sku = 407; $script:Policy = 1
+        Mock Get-CimInstance { [pscustomobject]@{ OperatingSystemSKU = [uint32]$script:Sku } }
+        Mock Get-ItemProperty { if ($null -ne $script:Policy) { [pscustomobject]@{ AllowRebootlessUpdates = $script:Policy } } } -ParameterFilter { $Path -like '*\PolicyManager\current\device\Update' }
+    }
+    It 'server edition SKU <Sku> is enrolled: <Expected>' -TestCases @(
+        @{ Sku = 407; Expected = $true }     # Datacenter: Azure Edition
+        @{ Sku = 7;   Expected = $false }    # Standard
+        @{ Sku = 8;   Expected = $false }    # Datacenter
+    ) {
+        $script:Sku = $Sku
+        Test-NemHotpatchEnrolled -InstallationType 'Server' | Should -Be $Expected
+        Test-NemHotpatchEnrolled -InstallationType 'Server Core' | Should -Be $Expected
+    }
+    It 'client policy <Policy> is enrolled: <Expected>' -TestCases @(
+        @{ Policy = 1;     Expected = $true }
+        @{ Policy = 0;     Expected = $false }
+        @{ Policy = $null; Expected = $false }
+    ) {
+        $script:Policy = $Policy
+        Test-NemHotpatchEnrolled -InstallationType 'Client' | Should -Be $Expected
+    }
+    It 'is not enrolled when WMI gives nothing or the installation type is unknown' {
+        Mock Get-CimInstance { }
+        Test-NemHotpatchEnrolled -InstallationType 'Server' | Should -BeFalse
+        Test-NemHotpatchEnrolled -InstallationType '' | Should -BeFalse
     }
 }
 
@@ -1356,8 +1419,8 @@ Describe 'Get-NemUrlText (local test server)' {
         try { { Get-NemUrlText -Uri $server.Url -TimeoutMs 1500 } | Should -Throw '*no complete answer within 1.5 seconds*' } finally { $server.Listener.Stop() }
         $clock.Elapsed.TotalSeconds | Should -BeLessThan 6
     }
-    It 'refuses a body over 1 MB' {
-        $server = Get-FakeServer -Head ($Ok + "Content-Length: 2000000`r`n`r`n") -Chunk ('x' * 100000) -Repeat 20 -DelayMs 0
+    It 'refuses a body over 64 KB' {
+        $server = Get-FakeServer -Head ($Ok + "Content-Length: 70000`r`n`r`n") -Chunk ('x' * 70000) -Repeat 1 -DelayMs 0
         try { { Get-NemUrlText -Uri $server.Url -TimeoutMs 10000 } | Should -Throw } finally { $server.Listener.Stop() }
     }
     It 'does not follow a redirect' {
@@ -1393,7 +1456,7 @@ Describe 'Test-NemDllStaged' {
 Describe 'Fix table' {
     BeforeAll {
         $script:JsonPath = Join-Path -Path $PSScriptRoot -ChildPath '..\src\nemesiis-fixtable.json'
-        $script:JsonText = [System.IO.File]::ReadAllText($JsonPath)
+        $script:JsonText = [System.IO.File]::ReadAllText($JsonPath).Replace("`r", '')
         $script:Url = 'https://api.github.com/repos/example/example/contents/nemesiis-fixtable.json'
     }
 
@@ -1401,7 +1464,12 @@ Describe 'Fix table' {
         ($JsonText -replace "`r", '').TrimEnd() | Should -BeExactly ((Get-NemBuiltInTableJson) -replace "`r", '').TrimEnd()
     }
     It 'the built-in table is valid' {
-        @(Get-NemTableProblem -Table (Get-NemBuiltInTable)) | Should -BeNullOrEmpty
+        $problems = New-Object -TypeName System.Collections.Generic.List[string]
+        $ignored = New-Object -TypeName System.Collections.Generic.List[string]
+        $merged = Merge-NemFixTable -BuiltIn (Get-NemBuiltInTable) -Candidate (Get-NemBuiltInTable) -Problem $problems -Ignored $ignored
+        $problems | Should -BeNullOrEmpty
+        $ignored | Should -BeNullOrEmpty
+        ($merged | ConvertTo-Json -Depth 10) | Should -BeExactly (Get-NemBuiltInTable | ConvertTo-Json -Depth 10)
     }
     It 'names a Microsoft source for every OS build' {
         foreach ($os in (Get-NemBuiltInTable).OsBuild.PSObject.Properties) { $os.Value.Source | Should -Match '^support\.microsoft\.com/kb/\d+.* verified \d{4}-\d{2}-\d{2}$' }
@@ -1453,27 +1521,78 @@ Describe 'Fix table' {
         @{ Name = 'a UBR is a string';              Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": "6019"';      Match = 'OsBuild\.20348\.MinimumUbr' }
         @{ Name = 'a .NET version is a list';       Old = '"4.8.4813.0"';              New = '["4.8.4813.0"]';            Match = 'DotNet\.4\.8\.Default' }
         @{ Name = 'a KB is a list';                 Old = '"Kb": "KB5143584"';         New = '"Kb": ["KB5143584"]';       Match = 'OsBuild\.20348\.Kb' }
-        @{ Name = 'TableVersion is a list';         Old = '"TableVersion": "2026-12-16"'; New = '"TableVersion": ["2026-12-16"]'; Match = 'TableVersion' }
+        @{ Name = 'TableVersion is a list';         Old = '"TableVersion": "2026-12-17"'; New = '"TableVersion": ["2026-12-17"]'; Match = 'TableVersion' }
         @{ Name = 'a hotpatch UBR is a list';       Old = '"MinimumUbr": 33922';       New = '"MinimumUbr": [33922]';     Match = '26100-server\.Hotpatch' }
         # Older or weaker than the built-in table
-        @{ Name = 'the table is older';             Old = '"TableVersion": "2026-12-16"'; New = '"TableVersion": "2026-12-15"'; Match = 'older than the built-in' }
+        @{ Name = 'the table is older';             Old = '"TableVersion": "2026-12-17"'; New = '"TableVersion": "2026-12-16"'; Match = 'older than the built-in' }
         @{ Name = 'an OS minimum is lower';         Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": 6018';        Match = '6018 is lower than the built-in 6019' }
-        @{ Name = 'an OS minimum is blanked';       Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": null';        Match = 'OsBuild\.20348\.MinimumUbr is empty' }
-        @{ Name = 'a role key undercuts an OS';     Old = '"OsBuild": {';              New = '"OsBuild": { "20348-server": { "MinimumUbr": 1, "Kb": "KB5143584", "Release": "x", "Product": "x" },'; Match = '20348-server\.MinimumUbr 1 is lower' }
+        @{ Name = 'an OS minimum is blanked';       Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": null';        Match = 'OsBuild\.20348\.MinimumUbr is not a whole number' }
         @{ Name = 'the hotpatch minimum is lower';  Old = '"MinimumUbr": 33922';       New = '"MinimumUbr": 33000';       Match = 'Hotpatch\.MinimumUbr 33000 is lower' }
-        @{ Name = 'a hotpatch undercuts an OS';     Old = '"MinimumUbr": 6019,';       New = '"MinimumUbr": 6019, "Hotpatch": { "MinimumUbr": 5000, "Kb": "KB1234567" },'; Match = 'OsBuild\.20348\.Hotpatch is lower' }
         @{ Name = 'a .NET minimum is lower';        Old = '"4.8.4813.0"';              New = '"4.8.4812.0"';              Match = '4\.8\.4812\.0 is lower than the built-in' }
-        @{ Name = 'an added .NET override is lower'; Old = '"Default": "4.8.4813.0"';  New = '"Default": "4.8.4813.0", "20348": "4.8.4000.0"'; Match = 'DotNet\.4\.8\.20348 4\.8\.4000\.0 is lower' }
+        # Every built-in key must be there
+        @{ Name = 'the 26H2 .NET minimum is missing'; Old = ', "26H2": "4.8.10011.0"';  New = '';                         Match = 'DotNet\.4\.8\.1\.26H2 is missing' }
+        @{ Name = 'a .NET override is missing';     Old = ', "14393": "2.0.50727.8990"'; New = '';                       Match = 'DotNet\.3\.5\.14393 is missing' }
+        @{ Name = 'a hotpatch KB is missing';       Old = ', "33923": "KB5143994"';    New = '';                          Match = 'Hotpatch\.Kb\.33923 is missing' }
+        @{ Name = 'a hotpatch track is missing';    Old = '"Hotpatch": { "MinimumUbr": 33922, "Kb": { "33922": "KB5143588", "33923": "KB5143994" } },'; New = ''; Match = '26100-server\.Hotpatch is missing' }
+        @{ Name = 'a .NET KB entry is missing';     Old = ('"Need": ["4.8.1"] },' + "`n" + '      { "Kb": "KB5138063", "For": "3.5", "Release": "December 2026", "Need": ["3.5"] }'); New = '"Need": ["4.8.1"] }'; Match = 'DotNetKb\.28000\[1\] is missing' }
+        # A KB can be added, not dropped, and its condition cannot change
+        @{ Name = 'a built-in KB is dropped';       Old = '"Kb": "KB5143584"';         New = '"Kb": "KB1234567"';         Match = 'OsBuild\.20348\.Kb no longer names the built-in KB5143584' }
+        @{ Name = 'a KB condition changes';         Old = '"Need": ["4.8.1"]';         New = '"Need": ["4.8"]';           Match = 'DotNetKb\.28000\[0\]\.Need differs' }
         # Text limits
         @{ Name = 'a text is too long';             Old = '"Windows Server 2022"';     New = ('"' + 'x' * 201 + '"');     Match = 'OsBuild\.20348\.Product' }
         @{ Name = 'a text has a line break';        Old = '"Windows Server 2022"';     New = '"Windows\nServer"';         Match = 'OsBuild\.20348\.Product' }
         @{ Name = 'a text is not ASCII';            Old = '"Windows Server 2022"';     New = '"Windows \u202e"';          Match = 'OsBuild\.20348\.Product' }
         @{ Name = 'a text has a Datto marker';      Old = '"Windows Server 2022"';     New = '"<-End Result->"';          Match = 'OsBuild\.20348\.Product' }
-        @{ Name = 'a note has a Datto marker';      Old = '"listed by MSRC;';          New = '"<-End Diagnostic->';       Match = 'DotNetKb\.22631' }
-        @{ Name = 'a key name is not plain';        Old = '"DotNetKb": {';             New = '"DotNetKb": { "<-End Result->": [],'; Match = 'DotNetKb has an invalid key name' }
+        @{ Name = 'a note has a Datto marker';      Old = '"listed by MSRC;';          New = '"<-End Diagnostic->';       Match = 'DotNetKb\.22631\[0\]\.Note' }
     ) {
         $JsonText.Contains($Old) | Should -BeTrue
         $script:Body = $JsonText.Replace($Old, $New)
+        Mock Get-NemUrlText { $script:Body }
+        $fix = Get-NemFixTable -Url $Url
+        $fix.Source | Should -Be 'built-in'
+        $fix.Note | Should -Match "^Downloaded fix table not used, built-in table used instead: .*$Match"
+        ($fix.Table | ConvertTo-Json -Depth 10) | Should -BeExactly (Get-NemBuiltInTable | ConvertTo-Json -Depth 10)
+    }
+    It 'ignores and lists <Key>, and changes nothing' -TestCases @(
+        @{ Key = 'OsBuild.22631';             Old = '"OsBuild": {';            New = '"OsBuild": { "22631": { "MinimumUbr": 1, "Kb": "KB1234567", "Release": "x", "Product": "x" },' }
+        @{ Key = 'OsBuild.26100';             Old = '"OsBuild": {';            New = '"OsBuild": { "26100": { "MinimumUbr": 1, "Kb": "KB1234567", "Release": "x", "Product": "x" },' }
+        @{ Key = 'OsBuild.20348-server';      Old = '"OsBuild": {';            New = '"OsBuild": { "20348-server": { "MinimumUbr": 1, "Kb": "KB1234567", "Release": "x", "Product": "x" },' }
+        @{ Key = 'OsBuild.20348.Hotpatch';    Old = '"MinimumUbr": 6019,';     New = '"MinimumUbr": 6019, "Hotpatch": { "MinimumUbr": 5000, "Kb": { "5000": "KB1234567" } },' }
+        @{ Key = 'OsBuild.26100-server.Hotpatch.Kb.34029'; Old = '"33923": "KB5143994"'; New = '"33923": "KB5143994", "34029": "KB5143588"' }
+        @{ Key = 'DotNet.4.0-4.5.2';          Old = '"DotNet": {';             New = '"DotNet": { "4.0-4.5.2": { "Default": "4.0.30319.1" },' }
+        @{ Key = 'DotNet.4.8.20348';          Old = '"Default": "4.8.4813.0"'; New = '"Default": "4.8.4813.0", "20348": "4.8.4000.0"' }
+        @{ Key = 'DotNetKb.22631[1]';         Old = 'may not be updated yet" }'; New = 'may not be updated yet" }, { "Kb": "KB1234567" }' }
+        @{ Key = 'DotNetKb.22631[0].Need';    Old = '"Kb": "KB5137286",';      New = '"Kb": "KB5137286", "Need": ["3.5"],' }
+        @{ Key = 'DotNetKb.(unreadable key)'; Old = '"DotNetKb": {';           New = '"DotNetKb": { "<-End Result->": [],' }
+        @{ Key = 'Other';                     Old = '"DotNetKb": {';           New = '"Other": 1, "DotNetKb": {' }
+    ) {
+        $JsonText.Contains($Old) | Should -BeTrue
+        $script:Body = $JsonText.Replace($Old, $New)
+        Mock Get-NemUrlText { $script:Body }
+        $fix = Get-NemFixTable -Url $Url
+        $fix.Source | Should -Be $Url
+        $fix.Note | Should -BeExactly "Downloaded fix table: ignored keys that the built-in table does not have: $Key"
+        ($fix.Table | ConvertTo-Json -Depth 10) | Should -BeExactly (Get-NemBuiltInTable | ConvertTo-Json -Depth 10)
+    }
+    It 'lists at most 10 ignored keys' {
+        $extra = (1..13 | ForEach-Object { '"X{0}": 1,' -f $_ }) -join ' '
+        $script:Body = $JsonText.Replace('"DotNet": {', $extra + '"DotNet": {')
+        Mock Get-NemUrlText { $script:Body }
+        (Get-NemFixTable -Url $Url).Note | Should -Match ': X1, X2, .*X10 and 3 more$'
+    }
+    It 'accepts an added KB and a changed text' {
+        $script:Body = $JsonText.Replace('"Kb": "KB5143584"', '"Kb": "KB5143584 or KB1234567"').Replace('"Windows Server 2022"', '"Server 2022"')
+        Mock Get-NemUrlText { $script:Body }
+        $fix = Get-NemFixTable -Url $Url
+        $fix.Note | Should -BeNullOrEmpty
+        (Get-NemOsBuildState -OsBuild 20348 -Ubr 1 -InstallationType 'Server' -FixTable $fix.Table).Kb | Should -Be 'December 2026 KB5143584 or KB1234567 or any later cumulative update for Server 2022'
+    }
+    It 'rejects a file with <Name>' -TestCases @(
+        @{ Name = 'more than 1000 keys';       Extra = { '"Other": {' + ((1..1001 | ForEach-Object { '"k{0}": 1' -f $_ }) -join ',') + '},' }; Match = 'more than 1000 entries' }
+        @{ Name = 'more than 1000 list items'; Extra = { '"Other": [' + ((1..1001) -join ',') + '],' };                                       Match = 'more than 1000 entries' }
+        @{ Name = 'more than 64 KB';           Extra = { '"Other": "' + ('x' * 65536) + '",' };                                               Match = 'larger than 64 KB' }
+    ) {
+        $script:Body = $JsonText.Replace('"DotNet": {', (& $Extra) + '"DotNet": {')
         Mock Get-NemUrlText { $script:Body }
         $fix = Get-NemFixTable -Url $Url
         $fix.Source | Should -Be 'built-in'
@@ -1505,6 +1624,7 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
         }
 
         Mock Test-NemHotpatch { $script:Hotpatch }
+        Mock Test-NemHotpatchEnrolled { $script:Enrolled }
 
         # File versions
         $script:DllPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll'
@@ -1540,7 +1660,7 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
     BeforeEach {
         # Fully patched Server 2022
         $script:Build = 20348; $script:Ubr = 6019; $script:Kernel = [version]'10.0.20348.6019'
-        $script:Type = 'Server'; $script:Iis = $true; $script:AspNet = $true; $script:Hotpatch = $false
+        $script:Type = 'Server'; $script:Iis = $true; $script:AspNet = $true; $script:Hotpatch = $false; $script:Enrolled = $false
         $script:Dll = '4.8.4813.0'; $script:Loaded = '4.8.4813.0'
         $script:Cbs = $false; $script:Wu = $false; $script:Rename = $null; $script:ConfigRead = $true; $script:Udf = $null
         $env:UDFNumber = '10'; $env:FailOnAlert = ''; $env:AlertOnNoFix = ''; $env:NemesIISConfigUrl = ''; $env:GITHUB_PAT = ''
@@ -1583,8 +1703,6 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
     It 'staged with a pending reboot is PENDING_REBOOT: <Name>' -TestCases @(
         @{ Name = 'OS build old, CBS';             Set = { $script:Ubr = 6016; $script:Cbs = $true } }
         @{ Name = 'OS build old, Windows Update';  Set = { $script:Ubr = 6016; $script:Wu = $true } }
-        @{ Name = 'OS build old, pending rename';  Set = { $script:Ubr = 6016; $script:Rename = @('\??\C:\t\a', '\??\C:\t\b') } }
-        @{ Name = 'kernel file newer than the running build'; Set = { $script:Ubr = 6016 } }
         @{ Name = 'old System.Web loaded, CBS';    Set = { $script:Loaded = '4.8.4700.0'; $script:Cbs = $true } }
         @{ Name = 'both updates staged, CBS';      Set = { $script:Ubr = 6016; $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'; $script:Cbs = $true } }
         @{ Name = '.NET staged as a rename';       Set = { $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'; $script:Rename = @('\??\C:\t\a', "!\??\$DllPath") } }
@@ -1594,6 +1712,21 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
         $r.Code | Should -Be 5
         $r.Status | Should -BeLike 'STATUS=PENDING_REBOOT - Restart Windows (not just IIS)*'
         $Udf.Value | Should -BeLike 'PENDING_REBOOT | *'
+    }
+
+    It 'a pending file rename alone is no staged OS update: VULNERABLE, flag still listed' {
+        $script:Ubr = 6016; $script:Kernel = $null; $script:Rename = @('\??\C:\t\a', '\??\C:\t\b')
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Status | Should -BeLike 'STATUS=VULNERABLE_UNPATCHED*'
+        $r.Text | Should -Match 'Reboot flags  : PendingFileRenameOperations'
+    }
+
+    It 'a newer kernel file alone is no staged OS update: VULNERABLE, with a note' {
+        $script:Ubr = 6016
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Text | Should -Match 'staged'
     }
 
     It 'an unrelated pending rename does not hide a missing .NET update' {
@@ -1630,20 +1763,26 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
         (Invoke-Check).Code | Should -Be 2
     }
 
-    It '26100 <Type> at <Ubr>, hotpatch <Hot>: code <Code>' -TestCases @(
-        @{ Type = 'Server'; Ubr = 34034; Hot = $false; Code = 0 }
-        @{ Type = 'Server'; Ubr = 34029; Hot = $false; Code = 1 }
-        @{ Type = 'Server'; Ubr = 33922; Hot = $true;  Code = 0 }
-        @{ Type = 'Server'; Ubr = 33922; Hot = $false; Code = 1 }
-        @{ Type = 'Client'; Ubr = 10251; Hot = $false; Code = 0 }    # Windows 11 24H2
-        @{ Type = 'Client'; Ubr = 10250; Hot = $false; Code = 1 }
-        @{ Type = '';       Ubr = 34034; Hot = $false; Code = 6 }    # server or client not known
+    It '<Build> <Type> at <Ubr>, enrolled <Enrolled>, hotpatch <Hot>: code <Code>' -TestCases @(
+        @{ Build = 26100; Type = 'Server'; Ubr = 34034; Enrolled = $false; Hot = $false; Code = 0 }
+        @{ Build = 26100; Type = 'Server'; Ubr = 34029; Enrolled = $false; Hot = $true;  Code = 1 }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33922; Enrolled = $true;  Hot = $true;  Code = 0 }
+        @{ Build = 26100; Type = 'Server'; Ubr = 33922; Enrolled = $false; Hot = $true;  Code = 1 }
+        @{ Build = 26100; Type = 'Client'; Ubr = 10251; Enrolled = $false; Hot = $false; Code = 0 }    # Windows 11 24H2
+        @{ Build = 26100; Type = 'Client'; Ubr = 10250; Enrolled = $false; Hot = $false; Code = 1 }
+        @{ Build = 26100; Type = '';       Ubr = 34034; Enrolled = $false; Hot = $false; Code = 6 }    # server or client not known
+        @{ Build = 26300; Type = 'Client'; Ubr = 10191; Enrolled = $true;  Hot = $true;  Code = 0 }    # Windows 11 26H2
+        @{ Build = 26300; Type = 'Client'; Ubr = 10191; Enrolled = $false; Hot = $true;  Code = 1 }
     ) {
-        $script:Build = 26100; $script:Kernel = $null; $script:Dll = '4.8.9366.0'; $script:Loaded = '4.8.9366.0'
-        $script:Type = $Type; $script:Ubr = $Ubr; $script:Hotpatch = $Hot
+        $script:Build = $Build; $script:Kernel = $null
+        $script:Dll = $(if ($Build -eq 26300) { '4.8.10011.0' } else { '4.8.9366.0' }); $script:Loaded = $script:Dll
+        $script:Type = $Type; $script:Ubr = $Ubr; $script:Hotpatch = $Hot; $script:Enrolled = $Enrolled
         $r = Invoke-Check
         $r.Code | Should -Be $Code
-        if ($Type -eq 'Server' -and $Code -eq 1) { $r.Text | Should -Match 'OS KB install : .*KB5143580.*KB5143588' }
+        if ($Type -eq 'Server' -and $Code -eq 1) {
+            $r.Text | Should -Match 'OS KB install : .*KB5143580.*KB5143588'
+            $r.Text | Should -Match 'Hotpatch enrollment not confirmed on this host'
+        }
     }
 
     It 'a Windows version without a confirmed minimum (Windows 11 23H2) is UNVERIFIED' {
@@ -1668,6 +1807,21 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
         $r = Invoke-Check
         $r.Code | Should -Be 0
         $r.Status | Should -BeLike 'STATUS=NOT_AFFECTED_PLATFORM*'
+    }
+
+    It 'IIS without ASP.NET, <Name>: <Verdict>' -TestCases @(
+        @{ Name = 'Windows build unreadable';       Build = 20348; Ubr = $null; Verdict = 'UNKNOWN';                 Code = 3 }
+        @{ Name = 'Windows build not in the table'; Build = 22631; Ubr = 99999; Verdict = 'UNVERIFIED';              Code = 6 }
+        @{ Name = 'Server 2012 R2';                 Build = 9600;  Ubr = 22000; Verdict = 'NO_FIX_AVAILABLE_REVIEW'; Code = 2 }
+        @{ Name = 'Server 2012';                    Build = 9200;  Ubr = 25000; Verdict = 'NO_FIX_AVAILABLE_REVIEW'; Code = 2 }
+    ) {
+        $script:AspNet = $false; $script:Build = $Build; $script:Ubr = $Ubr; $script:Kernel = $null
+        $r = Invoke-Check
+        $r.Code | Should -Be $Code
+        $r.Status | Should -BeLike "STATUS=$Verdict - IIS present without ASP.NET*"
+        $r.Text | Should -Match 'ASP\.NET       : not found'
+        $Udf.Value | Should -BeLike "$Verdict | *"
+        (Invoke-NemMain -Detailed $false).ExitCode | Should -Be 1
     }
 
     It 'a host without IIS below the OS build stays NOT_AFFECTED_PLATFORM' {
@@ -1701,6 +1855,16 @@ Describe 'End to end: registry, file versions and w3wp modules mocked' {
         $r.Text | Should -Match '\nFix table: built-in '
         $r.Text | Should -Not -Match 'secret-token'
         $Udf.Value | Should -BeLike 'PATCHED | *'
+    }
+
+    It 'a downloaded table cannot add an OS, and the diagnostic lists the ignored key' {
+        $env:NemesIISConfigUrl = 'https://files.example/t.json'
+        $script:Build = 22631; $script:Type = 'Client'; $script:Ubr = 5000; $script:Kernel = $null; $script:Dll = '4.8.9366.0'; $script:Loaded = '4.8.9366.0'
+        $script:Body = (Get-NemBuiltInTableJson).Replace('"OsBuild": {', '"OsBuild": { "22631": { "MinimumUbr": 1, "Kb": "KB1234567", "Release": "x", "Product": "x" },')
+        Mock Get-NemUrlText { $script:Body }
+        $r = Invoke-Check
+        $r.Code | Should -Be 6
+        $r.Text | Should -Match 'ignored keys that the built-in table does not have: OsBuild\.22631'
     }
 
     It 'a downloaded table drives both the DLL and the OS verdict' {

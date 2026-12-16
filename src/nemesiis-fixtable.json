@@ -1,5 +1,5 @@
 {
-  "TableVersion": "2026-12-16",
+  "TableVersion": "2026-12-17",
   "DotNet": {
     "3.5": { "Default": "2.0.50727.9192", "17763": "2.0.50727.9077", "14393": "2.0.50727.8990" },
     "4.6.2-4.7.2": { "Default": "4.7.4152.0" },
@@ -50,35 +50,38 @@
     "26100-server": {
       "MinimumUbr": 34034,
       "Kb": "KB5143580",
-      "Hotpatch": { "MinimumUbr": 33922, "Kb": "KB5143588" },
+      "Hotpatch": { "MinimumUbr": 33922, "Kb": { "33922": "KB5143588", "33923": "KB5143994" } },
       "Release": "December 2026",
       "Product": "Windows Server 2025",
-      "Source": "support.microsoft.com/kb/5143580 and /5143588 - verified 2026-12-16",
+      "Source": "support.microsoft.com/kb/5143580, /5143588 and /5143994 - verified 2026-12-16",
       "Iis2bleed": "covered by 10.0.26100.34034 (fixed in 10.0.26100.34029); Microsoft does not name it on the hotpatch page"
     },
     "26100-client": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 24H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "26200": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 25H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "26300": {
       "MinimumUbr": 10251,
       "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587" } },
       "Release": "December 2026",
       "Product": "Windows 11 26H2",
-      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
-      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+      "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
+      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
     },
     "28000": {
       "MinimumUbr": 3782,
