@@ -5,7 +5,7 @@ whether the host runs ASP.NET on .NET Framework (System.Web) under IIS, and
 whether every copy of `System.Web.dll` is at or above the fixed build from the
 December 2026 .NET Framework security update. It also checks that the Windows
 build has the December 10, 2026 out-of-band fix for **CVE-2026-105519** (IIS).
-Those builds also cover **iis2bleed** (CVE-2026-145705). Both updates are required; neither includes the other.
+Those builds, hotpatch builds included, also cover **iis2bleed** (CVE-2026-145705). Both updates are required; neither includes the other.
 
 Source of the .NET fixed builds and verdict codes 0 to 4: the NemesIIS advisory,
 <https://nemesiis.org/#check> (8 Dec 2026). This component is written from
@@ -76,6 +76,14 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
     2. The running build is an installed hotpatch: a
        `Package_for_HotpatchFix_<UBR>` package in the component store, or
        `Get-HotFix` lists the KB the fix table has for exactly that UBR.
+  - **Hotpatches and iis2bleed.** Microsoft confirms the hotpatch minimums include
+    the iis2bleed fix. The
+    [MSRC entry for CVE-2026-145705](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705)
+    lists these hotpatches as fixes, and the later ones say they include them:
+    - Server 2025: KB5134633 (26100.33917), included in
+      [KB5143588](https://support.microsoft.com/help/5143588).
+    - Windows 11 24H2, 25H2 and 26H2: KB5135659 (revision 10185), included in
+      [KB5143587](https://support.microsoft.com/help/5143587).
   - **Arc-enrolled Server 2025 Standard/Datacenter** is held to the standard
     minimum even when it is hotpatched, because Microsoft documents its
     enrollment status only in Azure. Such a server reports as vulnerable until
@@ -164,14 +172,15 @@ number, as with 26100.
 **What a downloaded table can do.** It can only raise the minimum builds, name
 additional KBs, and change the texts of keys the built-in table already has. It
 can never lower a minimum, remove or add an entry, or change which .NET family a
-KB applies to. A new Windows version, a new key or a lower minimum needs an
+KB applies to. Hotpatch KBs count as proof that a hotpatch is installed, so they
+must match the built-in table exactly. A new Windows version, a new key or a lower minimum needs an
 update of the script in the component.
 
 - Keys that the built-in table does not have are ignored and listed in the
   diagnostic.
 - The whole download is rejected, and the built-in table used, if a built-in key
   is missing, a minimum is lower, `TableVersion` is older, a built-in KB number
-  is no longer named, a value has the wrong type, a text is longer than 200
+  is no longer named, a hotpatch KB differs, a value has the wrong type, a text is longer than 200
   characters or not printable ASCII, the file is larger than 64 KB, or it has
   more than 1000 entries. The diagnostic says why.
 - To name a newer KB, keep the old one: `"KB5143584 or KB1234567"`.

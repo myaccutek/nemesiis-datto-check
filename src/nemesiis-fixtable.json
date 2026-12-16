@@ -54,7 +54,7 @@
       "Release": "December 2026",
       "Product": "Windows Server 2025",
       "Source": "support.microsoft.com/kb/5143580, /5143588 and /5143994 - verified 2026-12-16",
-      "Iis2bleed": "covered by 10.0.26100.34034 (fixed in 10.0.26100.34029); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26100.34029, or hotpatch 10.0.26100.33917 (KB5134633), which KB5143588 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26100-client": {
       "MinimumUbr": 10251,
@@ -63,7 +63,7 @@
       "Release": "December 2026",
       "Product": "Windows 11 24H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26100.10248, or hotpatch 10.0.26100.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26200": {
       "MinimumUbr": 10251,
@@ -72,7 +72,7 @@
       "Release": "December 2026",
       "Product": "Windows 11 25H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26200.10248, or hotpatch 10.0.26200.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26300": {
       "MinimumUbr": 10251,
@@ -81,7 +81,7 @@
       "Release": "December 2026",
       "Product": "Windows 11 26H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26300.10248, or hotpatch 10.0.26300.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "28000": {
       "MinimumUbr": 3782,

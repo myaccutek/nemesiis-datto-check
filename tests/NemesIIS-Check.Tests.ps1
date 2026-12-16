@@ -1536,6 +1536,14 @@ Describe 'Fix table' {
         @{ Name = 'a hotpatch track is missing';    Old = '"Hotpatch": { "MinimumUbr": 33922, "Kb": { "33922": "KB5143588", "33923": "KB5143994" } },'; New = ''; Match = '26100-server\.Hotpatch is missing' }
         @{ Name = 'a .NET KB entry is missing';     Old = ('"Need": ["4.8.1"] },' + "`n" + '      { "Kb": "KB5138063", "For": "3.5", "Release": "December 2026", "Need": ["3.5"] }'); New = '"Need": ["4.8.1"] }'; Match = 'DotNetKb\.28000\[1\] is missing' }
         # A KB can be added, not dropped, and its condition cannot change
+        @{ Name = 'a hotpatch KB is added';         Old = '"33922": "KB5143588"';      New = '"33922": "KB5143588 or KB5000001"'; Match = 'Hotpatch\.Kb\.33922 differs from the built-in KB5143588' }
+        @{ Name = 'a client hotpatch KB is replaced'; Old = '"26300": {
+      "MinimumUbr": 10251,
+      "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5143587"'; New = '"26300": {
+      "MinimumUbr": 10251,
+      "Kb": "KB5143579",
+      "Hotpatch": { "MinimumUbr": 10187, "Kb": { "10187": "KB5000001"'; Match = '26300\.Hotpatch\.Kb\.10187 differs' }
         @{ Name = 'a built-in KB is dropped';       Old = '"Kb": "KB5143584"';         New = '"Kb": "KB1234567"';         Match = 'OsBuild\.20348\.Kb no longer names the built-in KB5143584' }
         @{ Name = 'a KB condition changes';         Old = '"Need": ["4.8.1"]';         New = '"Need": ["4.8"]';           Match = 'DotNetKb\.28000\[0\]\.Need differs' }
         # Text limits
@@ -1545,6 +1553,7 @@ Describe 'Fix table' {
         @{ Name = 'a text has a Datto marker';      Old = '"Windows Server 2022"';     New = '"<-End Result->"';          Match = 'OsBuild\.20348\.Product' }
         @{ Name = 'a note has a Datto marker';      Old = '"listed by MSRC;';          New = '"<-End Diagnostic->';       Match = 'DotNetKb\.22631\[0\]\.Note' }
     ) {
+        $Old = $Old.Replace("`r", ''); $New = $New.Replace("`r", '')
         $JsonText.Contains($Old) | Should -BeTrue
         $script:Body = $JsonText.Replace($Old, $New)
         Mock Get-NemUrlText { $script:Body }
@@ -1566,6 +1575,7 @@ Describe 'Fix table' {
         @{ Key = 'DotNetKb.(unreadable key)'; Old = '"DotNetKb": {';           New = '"DotNetKb": { "<-End Result->": [],' }
         @{ Key = 'Other';                     Old = '"DotNetKb": {';           New = '"Other": 1, "DotNetKb": {' }
     ) {
+        $Old = $Old.Replace("`r", ''); $New = $New.Replace("`r", '')
         $JsonText.Contains($Old) | Should -BeTrue
         $script:Body = $JsonText.Replace($Old, $New)
         Mock Get-NemUrlText { $script:Body }
@@ -1579,6 +1589,20 @@ Describe 'Fix table' {
         $script:Body = $JsonText.Replace('"DotNet": {', $extra + '"DotNet": {')
         Mock Get-NemUrlText { $script:Body }
         (Get-NemFixTable -Url $Url).Note | Should -Match ': X1, X2, .*X10 and 3 more$'
+    }
+    It 'a KB added to a hotpatch entry is no proof: 26100.33922 stays VULNERABLE' {
+        $script:Body = $JsonText.Replace('"33922": "KB5143588"', '"33922": "KB5143588 or KB5000001"')
+        Mock Get-NemUrlText { $script:Body }
+        Mock Test-NemHotpatchEnrolled { $true }
+        Mock Get-ChildItem { }
+        Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5000001' } }
+        $fix = Get-NemFixTable -Url $Url
+        (Get-NemOsBuildState -OsBuild 26100 -Ubr 33922 -InstallationType 'Server' -FixTable $fix.Table).State | Should -Be 'VULNERABLE'
+    }
+    It 'cites Microsoft for iis2bleed on every hotpatch track' {
+        $tracks = @((Get-NemBuiltInTable).OsBuild.PSObject.Properties | Where-Object { $_.Value.PSObject.Properties['Hotpatch'] })
+        $tracks.Count | Should -Be 4
+        foreach ($os in $tracks) { $os.Value.Iis2bleed | Should -Match 'hotpatch 10\.0\.\d+\.\d+ \(KB\d{7}\), which KB\d{7} includes; msrc\.microsoft\.com/' }
     }
     It 'accepts an added KB and a changed text' {
         $script:Body = $JsonText.Replace('"Kb": "KB5143584"', '"Kb": "KB5143584 or KB1234567"').Replace('"Windows Server 2022"', '"Server 2022"')

@@ -312,7 +312,7 @@ function Get-NemBuiltInTableJson {
       "Release": "December 2026",
       "Product": "Windows Server 2025",
       "Source": "support.microsoft.com/kb/5143580, /5143588 and /5143994 - verified 2026-12-16",
-      "Iis2bleed": "covered by 10.0.26100.34034 (fixed in 10.0.26100.34029); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26100.34029, or hotpatch 10.0.26100.33917 (KB5134633), which KB5143588 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26100-client": {
       "MinimumUbr": 10251,
@@ -321,7 +321,7 @@ function Get-NemBuiltInTableJson {
       "Release": "December 2026",
       "Product": "Windows 11 24H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26100.10248, or hotpatch 10.0.26100.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26200": {
       "MinimumUbr": 10251,
@@ -330,7 +330,7 @@ function Get-NemBuiltInTableJson {
       "Release": "December 2026",
       "Product": "Windows 11 25H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26200.10248, or hotpatch 10.0.26200.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "26300": {
       "MinimumUbr": 10251,
@@ -339,7 +339,7 @@ function Get-NemBuiltInTableJson {
       "Release": "December 2026",
       "Product": "Windows 11 26H2",
       "Source": "support.microsoft.com/kb/5143579 and /5143587 - verified 2026-12-16",
-      "Iis2bleed": "covered by the standard build (cumulative, released after the December 8 fix); Microsoft does not name it on the hotpatch page"
+      "Iis2bleed": "covered: fixed in 10.0.26300.10248, or hotpatch 10.0.26300.10185 (KB5135659), which KB5143587 includes; msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"
     },
     "28000": {
       "MinimumUbr": 3782,
@@ -458,21 +458,21 @@ function Test-NemTableTooLarge {
     $stack.Push($Table)
     while ($stack.Count -gt 0) {
         $node = $stack.Pop()
-        $children = @()
-        if ($node -is [System.Management.Automation.PSCustomObject]) { $children = @($node.PSObject.Properties) }
-        elseif ($node -is [array]) { $children = $node }
-        $count += $children.Count
-        if ($count -gt $Limit) { return $true }
-        foreach ($child in $children) {
-            if ($node -is [array]) { $stack.Push($child) } else { $stack.Push($child.Value) }
+        if ($node -is [System.Management.Automation.PSCustomObject]) {
+            foreach ($property in $node.PSObject.Properties) { $count++; $stack.Push($property.Value) }
         }
+        elseif ($node -is [array]) {
+            foreach ($item in $node) { $count++; $stack.Push($item) }
+        }
+        if ($count -gt $Limit) { return $true }
     }
     return $false
 }
 
 function Get-NemValueProblem {
     # Why one downloaded value may not replace its built-in value; nothing when
-    # it may. Minimums can only go up, and KB numbers can only be added.
+    # it may. Minimums can only go up, and KB numbers can only be added, except
+    # hotpatch KBs: Test-NemHotpatch takes those as proof, so they are fixed.
     [CmdletBinding()]
     [OutputType([string])]
     param(
@@ -511,6 +511,10 @@ function Get-NemValueProblem {
     }
     elseif ($Path -match '\.Kb(\.[0-9]+)?$') {
         if (-not (Test-NemTableKb -Value $Value)) { return ('{0} is not a KB number' -f $Path) }
+        if ($Path -like '*.Hotpatch.Kb.*') {
+            if ($Value -cne $BuiltIn) { return ('{0} differs from the built-in {1}' -f $Path, $BuiltIn) }
+            return
+        }
         $missing = @($BuiltIn -split ' or ' | Where-Object { ($Value -split ' or ') -notcontains $_ })
         if ($missing.Count -gt 0) { return ('{0} no longer names the built-in {1}' -f $Path, ($missing -join ', ')) }
     }
@@ -839,8 +843,8 @@ function Get-NemOsBuildState {
     $result.Kb = Format-NemKbText -Release $entry.Release -Kb $entry.Kb -Product $entry.Product
     $hotpatch = $entry.Hotpatch
     if ($hotpatch) {
-        $kb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$hotpatch.MinimumUbr)
-        $result.Kb += '; or hotpatch 10.0.{0}.{1}{2} or any later hotpatch, if this host is enrolled in hotpatching' -f $OsBuild, $hotpatch.MinimumUbr, $(if ($kb) { " ($kb)" })
+        $minimumKb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$hotpatch.MinimumUbr)
+        $result.Kb += '; or hotpatch 10.0.{0}.{1}{2} or any later hotpatch, if this host is enrolled in hotpatching' -f $OsBuild, $hotpatch.MinimumUbr, $(if ($minimumKb) { " ($minimumKb)" })
     }
     $revision = 0
     if (-not [int]::TryParse([string]$Ubr, [ref]$revision)) { return $result }
@@ -854,8 +858,8 @@ function Get-NemOsBuildState {
     # unpatched standard build can be above it.
     if ($hotpatch -and $revision -ge [int]$hotpatch.MinimumUbr) {
         $enrolled = Test-NemHotpatchEnrolled -InstallationType $InstallationType
-        $kb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$revision)
-        if ($enrolled -and (Test-NemHotpatch -Kb $kb -Ubr $revision)) {
+        $runningKb = Get-NemMember -InputObject $hotpatch.Kb -Name ([string]$revision)
+        if ($enrolled -and (Test-NemHotpatch -Kb $runningKb -Ubr $revision)) {
             $result.State = 'PATCHED'
             $result.Required = '10.0.{0}.{1} (hotpatch track)' -f $OsBuild, $hotpatch.MinimumUbr
             return $result
