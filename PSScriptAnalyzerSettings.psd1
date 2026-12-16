@@ -25,6 +25,8 @@
                 'win-8_x64_10.0.14393.0_5.1.14393.2791_x64_4.0.30319.42000_framework',
                 'win-8_x64_10.0.17763.0_5.1.17763.316_x64_4.0.30319.42000_framework'
             )
+            # Part of .NET 4.5+ but not preloaded: the script loads them with Add-Type.
+            IgnoreTypes    = @('System.Net.Http.HttpClient', 'System.Net.Http.HttpClientHandler')
         }
     }
 }

@@ -3,9 +3,11 @@
 A Datto RMM component that checks Windows servers for **NemesIIS (CVE-2026-142748)**:
 whether the host runs ASP.NET on .NET Framework (System.Web) under IIS, and
 whether every copy of `System.Web.dll` is at or above the fixed build from the
-December 2026 .NET Framework security update.
+December 2026 .NET Framework security update. It also checks that the Windows
+build has the December 10, 2026 out-of-band fix for **CVE-2026-105519** (IIS).
+Those builds also cover **iis2bleed** (CVE-2026-145705). Both updates are required; neither includes the other.
 
-Source of the fixed builds, KBs and verdict codes: the NemesIIS advisory,
+Source of the .NET fixed builds and verdict codes 0 to 4: the NemesIIS advisory,
 <https://nemesiis.org/#check> (8 Dec 2026). This component is written from
 scratch. **Do not download or run third-party "NemesIIS" scripts or
 proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
@@ -42,6 +44,33 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
 
   If a folder can't be read, the scan is incomplete. Without a vulnerable copy
   in the rest, the verdict is then `UNKNOWN`, not `PATCHED`.
+- **Windows build** (`CurrentBuild.UBR`) for CVE-2026-105519:
+
+  | OS | Minimum build | KB | Microsoft KB page |
+  | --- | --- | --- | --- |
+  | Server 2016 / Windows 10 1607 | 10.0.14393.9784 | KB5143581 | verified |
+  | Server 2019 / Windows 10 1809 | 10.0.17763.9625 | KB5143582 | verified |
+  | Windows 10 21H2 / 22H2 | 10.0.19044.7943 / 10.0.19045.7943 | KB5143583 | verified |
+  | Server 2022 | 10.0.20348.6019 | KB5143584 | verified |
+  | Server 2025, standard | 10.0.26100.34034 | KB5143580 | verified |
+  | Server 2025, hotpatch | 10.0.26100.33922 | KB5143588 | verified |
+  | Windows 11 24H2 | 10.0.26100.10251 | KB5143579 | verified |
+  | Windows 11 25H2 / 26H2 | 10.0.26200.10251 / 10.0.26300.10251 | KB5143579 | verified |
+  | Windows 11 26H1 | 10.0.28000.3782 | KB5143578 | verified |
+
+  Verified on 2026-12-16. Any other Windows version (for example Windows 11
+  23H2) reports `UNVERIFIED` when .NET is patched.
+
+  - **Server 2025 hotpatch.** Hotpatched servers have their own, lower build
+    numbers. 33922 is not a general minimum: an unpatched standard server can be
+    at 34029. The hotpatch minimum counts only when the hotpatch is found, as
+    KB5143588 in `Get-HotFix` or as an installed `Package_for_HotpatchFix_<UBR>`
+    package for the running build (which also recognises later hotpatches).
+  - **Windows 11 hotpatch.** Not recognised. Hotpatched Windows 11 devices
+    (KB5143587, build revision 10187 and later) are below the standard build and
+    report as behind.
+  - Server 2025 and Windows 11 24H2 are both build 26100. `InstallationType`
+    tells them apart; if it can't be read the build is `UNVERIFIED`.
 - **Pending restart.** Running `w3wp.exe` processes keep the old DLL loaded.
   For each worker the check looks at the `System.Web.dll` and
   `System.Web.ni.dll` it has loaded. The worker is stale if a loaded copy is
@@ -53,13 +82,20 @@ proof-of-concept repos.** Fake PoC repos carrying malware are circulating.
   compares its start time with the install time (`CreationTime`) of the newest
   `System.Web.dll`. `LastWriteTime` is not used, because it is the build date,
   which comes before the release. The diagnostic names the method used for
-  each worker. Windows pending-reboot flags are listed for information.
-- **Staged update.** If `PendingFileRenameOperations` renames a file into place
-  as `System.Web.dll`, the update is installed but only takes effect at the
-  next restart. A pending delete doesn't count. The verdict stays
-  `VULNERABLE_UNPATCHED` (the old DLL is still on disk and in use), the
-  diagnostic notes "Update appears staged", and STATUS adds
-  "(update may be staged - restart first)".
+  each worker. With no Windows reboot pending the verdict is
+  `PATCHED_PENDING_RESTART`; with one pending it is `PENDING_REBOOT`.
+- **Staged update.** `PENDING_REBOOT` means a fix is missing from the running
+  system and a restart is outstanding:
+  - Windows build too low: any pending-reboot flag counts (Component Based
+    Servicing, Windows Update or `PendingFileRenameOperations`), and so does an
+    `ntoskrnl.exe` on disk that is already at the minimum build.
+  - `System.Web.dll` too low on disk: the Component Based Servicing or Windows
+    Update flag counts, or a pending rename that replaces every old copy. An
+    unrelated pending rename does not.
+
+  A pending-reboot flag does not prove which update is waiting. Run the check
+  again after the restart. If everything is already at the fixed builds, a
+  pending reboot is only listed and the verdict stays `PATCHED`.
 - **Which KB to install**, by OS and installed .NET family.
 
 The script is read-only. The only thing it writes is the optional Datto UDF
@@ -80,12 +116,19 @@ The first matching rule wins.
 
 | # | Verdict | Detailed code | Datto exit | Meaning |
 | --- | --- | --- | --- | --- |
-| 1 | `NOT_AFFECTED_PLATFORM` | 0 | 0 | No System.Web workload. Any unpatched DLLs are still noted. |
-| 2 | `NO_FIX_AVAILABLE_REVIEW` | 2 | 1 (0 if `AlertOnNoFix` is false) | Server 2012/2012 R2 or older. No fix published: isolate, retire or upgrade. |
-| 3 | `VULNERABLE_UNPATCHED` | 1 | 1 | At least one `System.Web.dll` is below the fixed build. |
-| 4 | `UNKNOWN` | 3 | 1 | The scan was incomplete, no `System.Web.dll` was found, a version was unrecognised, or the check failed. |
-| 5 | `PATCHED_PENDING_RESTART` | 4 | 1 | Patched on disk, but a `w3wp.exe` still has the old DLL loaded. Restart. |
-| 6 | `PATCHED` | 0 | 0 | Every copy is at or above the fixed build. |
+| 1 | `OS_BUILD_BEHIND_NO_ASPNET` | 8 | 1 | IIS is installed without ASP.NET app pools, and the Windows build is below the minimum. iis2bleed memory disclosure risk, lower priority. Install the latest cumulative update and restart. |
+| 2 | `NOT_AFFECTED_PLATFORM` | 0 | 0 | No System.Web workload. Any unpatched DLLs are still noted. |
+| 3 | `UNPATCHABLE_NO_VENDOR_FIX` | 7 | 1 (0 if `AlertOnNoFix` is false) | Server 2012/2012 R2 or older with IIS and ASP.NET. No fix published: retire, isolate, or remove IIS. |
+| 4 | `NO_FIX_AVAILABLE_REVIEW` | 2 | 1 (0 if `AlertOnNoFix` is false) | Same OS, but IIS with ASP.NET could not be confirmed (config not readable, or only Exchange or SharePoint detected). |
+| 5 | `PENDING_REBOOT` | 5 | 1 | A fix is staged but not active. Restart Windows, not just IIS. |
+| 6 | `VULNERABLE_UNPATCHED` | 1 | 1 | A `System.Web.dll` or the Windows build is below the fixed build. |
+| 7 | `UNKNOWN` | 3 | 1 | The scan was incomplete, no `System.Web.dll` was found, a version or the Windows build could not be read, or the check failed. |
+| 8 | `PATCHED_PENDING_RESTART` | 4 | 1 | Patched on disk and no Windows reboot pending, but a `w3wp.exe` still has the old DLL loaded. Restart. |
+| 9 | `UNVERIFIED` | 6 | 1 | .NET is patched, but the fix table has no confirmed minimum build for this Windows version. |
+| 10 | `PATCHED` | 0 | 0 | Every `System.Web.dll` and the Windows build are at or above the fixed builds. |
+
+Never renumber or reuse a code: Datto filters and past records depend on them.
+If a filter reads the UDF, add the verdicts with codes 5 to 8 to it.
 
 Datto treats exit code 1 as an alert. Outside Datto, run with
 `-DetailedExitCode` to get the detailed code instead; it takes precedence over
@@ -93,7 +136,33 @@ Datto treats exit code 1 as an alert. Outside Datto, run with
 verdict, including UNKNOWN; STATUS still shows the real verdict. Never use
 `FailOnAlert` false on a monitor.
 
-### KBs by OS
+### Fix table
+
+Every fixed build and KB is data in one table, held in two identical copies:
+[src/nemesiis-fixtable.json](src/nemesiis-fixtable.json) and
+`Get-NemBuiltInTableJson` in the script. To update it:
+
+1. Edit the JSON and set `TableVersion` to today's date.
+2. Paste the same JSON into `Get-NemBuiltInTableJson`. A test fails if they differ.
+3. Publish the JSON at `NemesIISConfigUrl`, or update the Datto component.
+
+`MinimumUbr: null` means "not confirmed" and reports `UNVERIFIED`. Use
+`<build>-server` and `<build>-client` keys when servers and clients share a build
+number, as with 26100.
+
+A downloaded table is rejected, and the built-in one used, when:
+
+- its `TableVersion` is older than the built-in one;
+- any minimum build is lower than the built-in value for the same key, or is
+  empty where the built-in table has one;
+- a key of the built-in table is missing;
+- a value has the wrong type (for example a list instead of a number), or a text
+  is longer than 200 characters or not printable ASCII.
+
+The diagnostic says why. So a downloaded table can only make the check stricter.
+If Microsoft ever lowers a minimum, update the script in the component too.
+
+### .NET KBs by OS
 
 From the MSRC December 2026 security update data (CVRF). The KB is picked by
 the installed .NET family.
@@ -117,11 +186,12 @@ Restart after installing.
 
 ```text
 <-Start Result->
-STATUS=VULNERABLE_UNPATCHED - 2 of 4 System.Web.dll below the fixed build; install and restart: KB5137287 (3.5 + 4.8)
+STATUS=VULNERABLE_UNPATCHED - 2 of 4 System.Web.dll below the fixed build; install and restart: December 2026 KB5137287 or any later cumulative update for .NET Framework 3.5 + 4.8
 <-End Result->
 <-Start Diagnostic->
 Host          : ...
 OS            : ...
+Fix table: built-in 2026-12-16
 IIS (W3SVC)   : Running (IIS 10)
 IIS config    : local
 App pools     : 3 total, 2 managed (v2.0/v4.0)
@@ -129,10 +199,13 @@ App pools     : 3 total, 2 managed (v2.0/v4.0)
 System.Web.dll: 4 found
   [VULNERABLE] C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll 4.8.4700.0 (family 4.8, fixed 4.8.4813.0, ...)
 ...
+CVE-2026-105519 / OS build: [PATCHED] current 10.0.20348.6019, required 10.0.20348.6019 or later, December 2026 KB5143584 or any later cumulative update for Windows Server 2022
+  iis2bleed (CVE-2026-145705): covered by the same build (fixed in 10.0.20348.6016)
 w3wp.exe      : 2 running; checked by loaded modules
   - PID 4120: System.Web.dll 4.8.4700.0 loaded, below the fixed build [loaded modules]
   - PID 5236: System.Web not loaded [loaded modules]
-KB to install : KB5137287 (3.5 + 4.8)
+KB to install : December 2026 KB5137287 or any later cumulative update for .NET Framework 3.5 + 4.8
+OS KB install : None needed
 Verdict       : VULNERABLE_UNPATCHED (detailed code 1)
 Note          : UDF 25: 64-bit written+verified, 32-bit no CentraStage key
 ...
@@ -147,8 +220,10 @@ whitespace and quotes before reading them.
 | Name | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `UDFNumber` | String | blank | 1 to 300. Writes `<VERDICT> \| <reason> \| <yyyy-MM-dd>` (max 255 characters) to UDF *N*: value `Custom<N>` under `HKLM\SOFTWARE\CentraStage`, in both the 64-bit and the 32-bit registry view wherever that key exists. Each write is read back, and the diagnostic reports each view as `written+verified` or `FAILED: <reason>`. Blank skips the write; an invalid value is reported but not echoed. |
-| `AlertOnNoFix` | Boolean | true | When false, Server 2012/2012 R2 reports `NO_FIX_AVAILABLE_REVIEW` without raising a Datto alert. |
+| `AlertOnNoFix` | Boolean | true | When false, Server 2012/2012 R2 (codes 2 and 7) does not raise a Datto alert. The UDF is still written. |
 | `FailOnAlert` | Boolean | true | When false, STATUS and the verdict stay the same but the job never ends as failed. `-DetailedExitCode` takes precedence. The UDF is written either way, so leave it true unless you specifically want jobs to always report success. FailOnAlert=false forces exit 0 for every verdict including UNKNOWN and must never be used on a monitor. |
+| `NemesIISConfigUrl` | String | blank | `https://` URL of a JSON fix table. 15 seconds for the whole download, 1 MB at most, redirects not followed. On any problem the built-in table is used and the diagnostic says so. |
+| `GITHUB_PAT` | Datto variable | none | Optional. Not needed for a public repo. Otherwise use a fine-grained token with read-only **Contents** access to that one repo and an expiry date: every server that runs the component receives it. Sent only to `api.github.com` and `raw.githubusercontent.com`, never printed. For a private repo use `https://api.github.com/repos/<owner>/<repo>/contents/<path>`. |
 
 The UDF is written as soon as the verdict is known, before the diagnostic block
 is built, so a later error cannot skip it.
@@ -170,6 +245,7 @@ a Component monitor in a monitoring policy, not in Quick Job.
    - `UDFNumber`, type **String**, default blank.
    - `AlertOnNoFix`, type **Boolean**, default **True**.
    - `FailOnAlert`, type **Boolean**, default **True**.
+   - `NemesIISConfigUrl`, type **String**, default blank (optional).
 6. Click **Save**.
 
 Leave `UDFNumber` blank in the component and set it on each job or monitor
@@ -202,7 +278,7 @@ so it reads the real `System32\inetsrv` and registry rather than the WOW64 views
 Before targeting all servers:
 
 1. Run it as a quick job on **one server you know is patched** (December 2026
-   .NET update installed and restarted). Expect `PATCHED`, exit 0.
+   .NET and Windows updates installed and restarted). Expect `PATCHED`, exit 0.
 2. Run it on **one server you know is unpatched**. Expect
    `VULNERABLE_UNPATCHED`, exit 1, and the correct KB in the diagnostic.
 3. Check the StdOut of both jobs: every `System.Web.dll` and the app pool list

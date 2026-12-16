@@ -643,7 +643,7 @@ Describe 'Get-NemVerdict precedence' {
         @{ Name = '5. stale worker on patched disk';     InScope = $true;  NoFixOs = $false; Dll = 2; Need = 0; Unknown = 0; Incomplete = $false; Stale = $true;  Verdict = 'PATCHED_PENDING_RESTART'; Code = 4 }
         @{ Name = '6. all patched, no stale worker';     InScope = $true;  NoFixOs = $false; Dll = 1; Need = 0; Unknown = 0; Incomplete = $false; Stale = $false; Verdict = 'PATCHED';                 Code = 0 }
     ) {
-        $r = Get-NemVerdict -InScope $InScope -NoFixOs $NoFixOs -DllCount $Dll -NeedFixCount $Need -UnknownCount $Unknown -ScanIncomplete $Incomplete -StaleWorker $Stale
+        $r = Get-NemVerdict -InScope $InScope -NoFixOs $NoFixOs -DllCount $Dll -NeedFixCount $Need -UnknownCount $Unknown -ScanIncomplete $Incomplete -StaleWorker $Stale -OsState 'PATCHED'
         $r.Verdict | Should -Be $Verdict
         $r.Code | Should -Be $Code
     }
@@ -658,36 +658,36 @@ Describe 'Get-NemVerdict precedence' {
     }
 }
 
-Describe 'Get-NemKbAdvice (MSRC December 2026 CVRF)' {
+Describe 'Get-NemKbAdvice (from the fix table)' {
     It '<Os>: needing <Need> with <Have> installed -> <Expected>' -TestCases @(
-        @{ Os = 'Server 2025 / Win11 24H2'; OsBuild = 26100; Is26H2 = $false; Need = @('4.8.1');  Have = @('3.5', '4.8.1');  Expected = 'KB5137282 (3.5 + 4.8.1)' }
-        @{ Os = 'Win11 25H2';               OsBuild = 26200; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'KB5137282 (3.5 + 4.8.1)' }
-        @{ Os = 'Win11 26H2';               OsBuild = 26300; Is26H2 = $true;  Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'KB5137299 (3.5 + 4.8.1)' }
-        @{ Os = 'Win11 26H2 (release unread)'; OsBuild = 26300; Is26H2 = $false; Need = @('3.5'); Have = @('3.5', '4.8.1');  Expected = 'KB5137299 (3.5 + 4.8.1)' }
-        @{ Os = 'Win11 26H1, 4.8.1';        OsBuild = 28000; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'KB5137297 (4.8.1)' }
-        @{ Os = 'Win11 26H1, 3.5';          OsBuild = 28000; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'KB5138063 (3.5)' }
-        @{ Os = 'Win11 26H1, both';         OsBuild = 28000; Is26H2 = $false; Need = @('3.5', '4.8.1'); Have = @('3.5', '4.8.1'); Expected = 'KB5137297 (4.8.1); KB5138063 (3.5)' }
-        @{ Os = 'Win11 23H2';               OsBuild = 22631; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = "KB5137286 (listed by MSRC; Microsoft's KB page may not be updated yet)" }
-        @{ Os = 'Server 2022, 4.8.1';       OsBuild = 20348; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'KB5137284 (3.5 + 4.8.1)' }
-        @{ Os = 'Server 2022, 4.8';         OsBuild = 20348; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137287 (3.5 + 4.8)' }
-        @{ Os = 'Win10 22H2, 4.8';          OsBuild = 19045; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137288 (3.5 + 4.8)' }
-        @{ Os = 'Win10 21H2, 4.8';          OsBuild = 19044; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8');    Expected = 'KB5137288 (3.5 + 4.8)' }
-        @{ Os = 'Win10 22H2, 4.8.1';        OsBuild = 19045; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'KB5137285 (3.5 + 4.8.1)' }
-        @{ Os = 'Server 2019, 4.8';         OsBuild = 17763; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137289 (3.5 + 4.8)' }
-        @{ Os = 'Server 2019, 4.8 + 3.5';   OsBuild = 17763; Is26H2 = $false; Need = @('3.5', '4.8'); Have = @('3.5', '4.8'); Expected = 'KB5137289 (3.5 + 4.8)' }
-        @{ Os = 'Server 2019, only 3.5 unpatched'; OsBuild = 17763; Is26H2 = $false; Need = @('3.5'); Have = @('3.5', '4.8'); Expected = 'KB5137289 (3.5 + 4.8)' }
-        @{ Os = 'Server 2019, 4.7.2';       OsBuild = 17763; Is26H2 = $false; Need = @('4.6.2-4.7.2'); Have = @('4.6.2-4.7.2'); Expected = 'KB5137290 (3.5 + 4.6.2-4.7.2)' }
-        @{ Os = 'Server 2019, 4.7.2 + 3.5'; OsBuild = 17763; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.6.2-4.7.2'); Expected = 'KB5137290 (3.5 + 4.6.2-4.7.2)' }
-        @{ Os = 'Server 2016, 4.8';         OsBuild = 14393; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'KB5137295 (4.8)' }
-        @{ Os = 'Server 2016, 4.7.2';       OsBuild = 14393; Is26H2 = $false; Need = @('4.6.2-4.7.2'); Have = @('4.6.2-4.7.2'); Expected = 'KB5134786 (3.5 + 4.6.2-4.7.2)' }
-        @{ Os = 'Server 2016, 4.8 + 3.5';   OsBuild = 14393; Is26H2 = $false; Need = @('3.5', '4.8'); Have = @('3.5', '4.8'); Expected = 'KB5137295 (4.8); KB5134786 (3.5 + 4.6.2-4.7.2)' }
+        @{ Os = 'Server 2025 / Win11 24H2'; OsBuild = 26100; Is26H2 = $false; Need = @('4.8.1');  Have = @('3.5', '4.8.1');  Expected = 'December 2026 KB5137282 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Win11 25H2';               OsBuild = 26200; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'December 2026 KB5137282 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Win11 26H2';               OsBuild = 26300; Is26H2 = $true;  Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'December 2026 KB5137299 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Win11 26H2 (release unread)'; OsBuild = 26300; Is26H2 = $false; Need = @('3.5'); Have = @('3.5', '4.8.1');  Expected = 'December 2026 KB5137299 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Win11 26H1, 4.8.1';        OsBuild = 28000; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'December 2026 KB5137297 or any later cumulative update for .NET Framework 4.8.1' }
+        @{ Os = 'Win11 26H1, 3.5';          OsBuild = 28000; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'December 2026 KB5138063 or any later cumulative update for .NET Framework 3.5' }
+        @{ Os = 'Win11 26H1, both';         OsBuild = 28000; Is26H2 = $false; Need = @('3.5', '4.8.1'); Have = @('3.5', '4.8.1'); Expected = 'December 2026 KB5137297 or any later cumulative update for .NET Framework 4.8.1; December 2026 KB5138063 or any later cumulative update for .NET Framework 3.5' }
+        @{ Os = 'Win11 23H2';               OsBuild = 22631; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = "December 2026 KB5137286 or any later cumulative update for .NET Framework 3.5 + 4.8.1 (listed by MSRC; Microsoft's KB page may not be updated yet)" }
+        @{ Os = 'Server 2022, 4.8.1';       OsBuild = 20348; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8.1');  Expected = 'December 2026 KB5137284 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Server 2022, 4.8';         OsBuild = 20348; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'December 2026 KB5137287 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Win10 22H2, 4.8';          OsBuild = 19045; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'December 2026 KB5137288 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Win10 21H2, 4.8';          OsBuild = 19044; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.8');    Expected = 'December 2026 KB5137288 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Win10 22H2, 4.8.1';        OsBuild = 19045; Is26H2 = $false; Need = @('4.8.1');  Have = @('4.8.1');         Expected = 'December 2026 KB5137285 or any later cumulative update for .NET Framework 3.5 + 4.8.1' }
+        @{ Os = 'Server 2019, 4.8';         OsBuild = 17763; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'December 2026 KB5137289 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Server 2019, 4.8 + 3.5';   OsBuild = 17763; Is26H2 = $false; Need = @('3.5', '4.8'); Have = @('3.5', '4.8'); Expected = 'December 2026 KB5137289 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Server 2019, only 3.5 unpatched'; OsBuild = 17763; Is26H2 = $false; Need = @('3.5'); Have = @('3.5', '4.8'); Expected = 'December 2026 KB5137289 or any later cumulative update for .NET Framework 3.5 + 4.8' }
+        @{ Os = 'Server 2019, 4.7.2';       OsBuild = 17763; Is26H2 = $false; Need = @('4.6.2-4.7.2'); Have = @('4.6.2-4.7.2'); Expected = 'December 2026 KB5137290 or any later cumulative update for .NET Framework 3.5 + 4.6.2-4.7.2' }
+        @{ Os = 'Server 2019, 4.7.2 + 3.5'; OsBuild = 17763; Is26H2 = $false; Need = @('3.5');    Have = @('3.5', '4.6.2-4.7.2'); Expected = 'December 2026 KB5137290 or any later cumulative update for .NET Framework 3.5 + 4.6.2-4.7.2' }
+        @{ Os = 'Server 2016, 4.8';         OsBuild = 14393; Is26H2 = $false; Need = @('4.8');    Have = @('4.8');           Expected = 'December 2026 KB5137295 or any later cumulative update for .NET Framework 4.8' }
+        @{ Os = 'Server 2016, 4.7.2';       OsBuild = 14393; Is26H2 = $false; Need = @('4.6.2-4.7.2'); Have = @('4.6.2-4.7.2'); Expected = 'December 2026 KB5134786 or any later cumulative update for .NET Framework 3.5 + 4.6.2-4.7.2' }
+        @{ Os = 'Server 2016, 4.8 + 3.5';   OsBuild = 14393; Is26H2 = $false; Need = @('3.5', '4.8'); Have = @('3.5', '4.8'); Expected = 'December 2026 KB5137295 or any later cumulative update for .NET Framework 4.8; December 2026 KB5134786 or any later cumulative update for .NET Framework 3.5 + 4.6.2-4.7.2' }
     ) {
         Get-NemKbAdvice -OsBuild $OsBuild -Is26H2 $Is26H2 -Family $Need -InstalledFamily $Have | Should -Be $Expected
     }
 
     It 'names both Server 2019 KBs when no .NET 4.x family was found' {
         Get-NemKbAdvice -OsBuild 17763 -Is26H2 $false -Family @('3.5') -InstalledFamily @('3.5') |
-            Should -Be 'KB5137289 (3.5 + 4.8) or KB5137290 (3.5 + 4.6.2-4.7.2), matching the installed .NET 4.x'
+            Should -Be 'December 2026 KB5137289 or KB5137290 or any later cumulative update for .NET Framework 3.5 + 4.8 or 3.5 + 4.6.2-4.7.2, matching the installed .NET 4.x'
     }
     It 'says no fix for Server 2012 R2' {
         Get-NemKbAdvice -OsBuild 9600 -Is26H2 $false -Family @('4.8') -InstalledFamily @('4.8') | Should -Match 'No fix published'
@@ -994,7 +994,7 @@ Describe 'Invoke-NemMain (all host access mocked)' {
         # Nothing here touches the real registry, IIS or file system.
         Mock Open-NemCentraStageKey { throw 'Test touched the real registry' }
         Mock Get-NemOsInfo {
-            [pscustomobject]@{ Caption = 'Test Server'; Build = 17763; Ubr = 1; Release = '1809'; IsServer = $true }
+            [pscustomobject]@{ Caption = 'Test Server'; Build = 17763; Ubr = 9625; Release = '1809'; InstallationType = 'Server'; IsServer = $true }
         }
         Mock Get-NemIisInfo {
             [pscustomobject]@{
@@ -1003,7 +1003,8 @@ Describe 'Invoke-NemMain (all host access mocked)' {
             }
         }
         Mock Get-NemProductInfo { [pscustomobject]@{ Exchange = $false; SharePoint = $false } }
-        Mock Get-NemPendingReboot { 'Component Based Servicing' }
+        Mock Get-NemPendingReboot { }
+        Mock Get-NemKernelVersion { }
         Mock Write-NemUdf { 'UDF {0}: mocked' -f $Number }
 
         # LastWriteTime is the build date, CreationTime the install date.
@@ -1018,17 +1019,19 @@ Describe 'Invoke-NemMain (all host access mocked)' {
             }
         }
         $script:Fx64 = 'C:\Windows\Microsoft.NET\Framework64'
-        $script:SavedEnv = @{ UDFNumber = $env:UDFNumber; FailOnAlert = $env:FailOnAlert; AlertOnNoFix = $env:AlertOnNoFix }
+        $script:SavedEnv = @{ UDFNumber = $env:UDFNumber; FailOnAlert = $env:FailOnAlert; AlertOnNoFix = $env:AlertOnNoFix; NemesIISConfigUrl = $env:NemesIISConfigUrl }
     }
     AfterAll {
         $env:UDFNumber = $SavedEnv.UDFNumber
         $env:FailOnAlert = $SavedEnv.FailOnAlert
         $env:AlertOnNoFix = $SavedEnv.AlertOnNoFix
+        $env:NemesIISConfigUrl = $SavedEnv.NemesIISConfigUrl
     }
     BeforeEach {
         $env:UDFNumber = ' "25" '
         $env:FailOnAlert = ''
         $env:AlertOnNoFix = ''
+        $env:NemesIISConfigUrl = ''
         Mock Get-NemPendingFileRename { }
         Mock Get-NemWorkerProcess { }
         # Two July-build copies: 4.8 and 3.5, both below the Server 2019 fixed builds.
@@ -1047,7 +1050,7 @@ Describe 'Invoke-NemMain (all host access mocked)' {
         $run = Invoke-NemMain -Detailed $false
         $status = @($run.Lines | Where-Object { $_ -like 'STATUS=*' })
         $status.Count | Should -Be 1
-        $status[0] | Should -Be 'STATUS=VULNERABLE_UNPATCHED - 2 of 2 System.Web.dll below the fixed build; install and restart: KB5137289 (3.5 + 4.8)'
+        $status[0] | Should -Be 'STATUS=VULNERABLE_UNPATCHED - 2 of 2 System.Web.dll below the fixed build; install and restart: December 2026 KB5137289 or any later cumulative update for .NET Framework 3.5 + 4.8'
         $run.ExitCode | Should -Be 1
     }
 
@@ -1064,11 +1067,11 @@ Describe 'Invoke-NemMain (all host access mocked)' {
         $run.Lines | Should -Contain 'Note          : UDF 25: mocked'
     }
 
-    It 'flags a System.Web.dll staged as a rename destination but keeps the verdict' {
+    It 'keeps VULNERABLE when only one of two old copies has a staged replacement' {
         Mock Get-NemPendingFileRename { '\??\C:\Windows\WinSxS\Temp\PendingRenames\x.dll'; "!\??\$Fx64\v4.0.30319\System.Web.dll" }
         $run = Invoke-NemMain -Detailed $false
         ($run.Lines | Where-Object { $_ -like 'STATUS=*' }) |
-            Should -BeLike 'STATUS=VULNERABLE_UNPATCHED - 2 of 2 System.Web.dll below the fixed build (update may be staged - restart first); install and restart: KB5137289*'
+            Should -BeLike 'STATUS=VULNERABLE_UNPATCHED - 2 of 2 System.Web.dll below the fixed build (update may be staged - restart first); install and restart: December 2026 KB5137289*'
         $run.Lines | Should -Contain 'Note          : Update appears staged: System.Web.dll replacement pending restart'
         Should -Invoke Write-NemUdf -Times 1 -Exactly -ParameterFilter { $Value -like '*(update may be staged - restart first)*' }
         $run.ExitCode | Should -Be 1
@@ -1193,5 +1196,521 @@ Describe 'Invoke-NemMain (all host access mocked)' {
         $run.Lines | Should -Contain 'In scope      : yes'
         $run.Lines | Should -Contain 'IIS config    : shared configuration: \\fileserver.example\iisconfig\applicationHost.config'
         $run.Lines | Should -Contain 'Note          : shared configuration on a network path; not read'
+    }
+}
+
+Describe 'Status codes are stable' {
+    # A Datto filter and past records depend on these numbers.
+    It '<Verdict> is code <Code>' -TestCases @(
+        @{ Verdict = 'PATCHED';                   Code = 0; In = @{ InScope = $true; DllCount = 1; OsState = 'PATCHED' } }
+        @{ Verdict = 'NOT_AFFECTED_PLATFORM';     Code = 0; In = @{ InScope = $false } }
+        @{ Verdict = 'VULNERABLE_UNPATCHED';      Code = 1; In = @{ InScope = $true; DllCount = 1; NeedFixCount = 1; OsState = 'PATCHED' } }
+        @{ Verdict = 'NO_FIX_AVAILABLE_REVIEW';   Code = 2; In = @{ InScope = $true; NoFixOs = $true } }
+        @{ Verdict = 'UNKNOWN';                   Code = 3; In = @{ InScope = $true; DllCount = 0; OsState = 'PATCHED' } }
+        @{ Verdict = 'PATCHED_PENDING_RESTART';   Code = 4; In = @{ InScope = $true; DllCount = 1; StaleWorker = $true; OsState = 'PATCHED' } }
+        @{ Verdict = 'PENDING_REBOOT';            Code = 5; In = @{ InScope = $true; DllCount = 1; OsState = 'VULNERABLE'; OsStaged = $true } }
+        @{ Verdict = 'UNVERIFIED';                Code = 6; In = @{ InScope = $true; DllCount = 1; OsState = 'UNVERIFIED' } }
+        @{ Verdict = 'UNPATCHABLE_NO_VENDOR_FIX'; Code = 7; In = @{ InScope = $true; NoFixOs = $true; AspNetConfirmed = $true } }
+        @{ Verdict = 'OS_BUILD_BEHIND_NO_ASPNET'; Code = 8; In = @{ InScope = $false; IisPresent = $true; OsState = 'VULNERABLE' } }
+    ) {
+        $r = Get-NemVerdict @In
+        $r.Verdict | Should -Be $Verdict
+        $r.Code | Should -Be $Code
+    }
+
+    It 'never reports PATCHED when the OS state is missing or not PATCHED ("<State>")' -TestCases @(
+        @{ State = '' }, @{ State = 'UNVERIFIED' }, @{ State = 'UNKNOWN' }, @{ State = 'VULNERABLE' }
+    ) {
+        (Get-NemVerdict -InScope $true -DllCount 1 -OsState $State).Verdict | Should -Not -Be 'PATCHED'
+        (Get-NemVerdict -InScope $true -DllCount 1).Verdict | Should -Be 'UNVERIFIED'
+    }
+
+    It 'the new codes raise a Datto alert; AlertOnNoFix=false only silences the no-fix ones' {
+        foreach ($case in @('PENDING_REBOOT', 5), @('UNVERIFIED', 6), @('UNPATCHABLE_NO_VENDOR_FIX', 7), @('OS_BUILD_BEHIND_NO_ASPNET', 8)) {
+            Get-NemExitCode -Verdict $case[0] -Code $case[1] -Detailed $false -AlertOnNoFix $true | Should -Be 1
+        }
+        Get-NemExitCode -Verdict 'UNPATCHABLE_NO_VENDOR_FIX' -Code 7 -Detailed $false -AlertOnNoFix $false | Should -Be 0
+        Get-NemExitCode -Verdict 'PENDING_REBOOT' -Code 5 -Detailed $false -AlertOnNoFix $false | Should -Be 1
+    }
+}
+
+Describe 'Get-NemOsBuildState' {
+    BeforeAll { Mock Test-NemHotpatch { $false } }
+
+    It 'build <Build>.<Ubr> (<Type>) is <State>' -TestCases @(
+        @{ Build = 14393; Ubr = 9783;  Type = 'Server';      State = 'VULNERABLE' }
+        @{ Build = 14393; Ubr = 9784;  Type = 'Server';      State = 'PATCHED' }
+        @{ Build = 17763; Ubr = 9624;  Type = 'Server';      State = 'VULNERABLE' }
+        @{ Build = 17763; Ubr = 9625;  Type = 'Server Core'; State = 'PATCHED' }
+        @{ Build = 17763; Ubr = 9625;  Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 19044; Ubr = 7942;  Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 19044; Ubr = 7943;  Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 19045; Ubr = 7942;  Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 19045; Ubr = 7943;  Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 20348; Ubr = 6018;  Type = 'Server';      State = 'VULNERABLE' }
+        @{ Build = 20348; Ubr = 6019;  Type = 'Server';      State = 'PATCHED' }
+        @{ Build = 20348; Ubr = 7000;  Type = 'Server';      State = 'PATCHED' }
+        @{ Build = 26100; Ubr = 34034; Type = 'Server';      State = 'PATCHED' }
+        @{ Build = 26100; Ubr = 34033; Type = 'Server Core'; State = 'VULNERABLE' }
+        @{ Build = 26100; Ubr = 10250; Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 26100; Ubr = 10251; Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 26100; Ubr = 34034; Type = '';            State = 'UNVERIFIED' }
+        @{ Build = 26200; Ubr = 10250; Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 26200; Ubr = 10251; Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 26300; Ubr = 10250; Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 26300; Ubr = 10251; Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 28000; Ubr = 3781;  Type = 'Client';      State = 'VULNERABLE' }
+        @{ Build = 28000; Ubr = 3782;  Type = 'Client';      State = 'PATCHED' }
+        @{ Build = 22631; Ubr = 99999; Type = 'Client';      State = 'UNVERIFIED' }
+        @{ Build = 20348; Ubr = $null; Type = 'Server';      State = 'UNKNOWN' }
+        @{ Build = 0;     Ubr = $null; Type = 'Server';      State = 'UNKNOWN' }
+        @{ Build = 9600;  Ubr = 22000; Type = 'Server';      State = 'NO_FIX' }
+    ) {
+        (Get-NemOsBuildState -OsBuild $Build -Ubr $Ubr -InstallationType $Type).State | Should -Be $State
+    }
+
+    It 'a minimum that is not confirmed (null) is UNVERIFIED' {
+        $table = Get-NemBuiltInTable
+        $table.OsBuild.'20348'.MinimumUbr = $null
+        (Get-NemOsBuildState -OsBuild 20348 -Ubr 99999 -InstallationType 'Server' -FixTable $table).State | Should -Be 'UNVERIFIED'
+    }
+
+    It 'Server 2025 at <Ubr> with hotpatch proof <Proof> is <State>' -TestCases @(
+        @{ Ubr = 33922; Proof = $true;  State = 'PATCHED' }
+        @{ Ubr = 33923; Proof = $true;  State = 'PATCHED' }
+        @{ Ubr = 33921; Proof = $true;  State = 'VULNERABLE' }
+        @{ Ubr = 33922; Proof = $false; State = 'VULNERABLE' }
+        @{ Ubr = 34029; Proof = $false; State = 'VULNERABLE' }
+    ) {
+        Mock Test-NemHotpatch { $Proof }
+        $r = Get-NemOsBuildState -OsBuild 26100 -Ubr $Ubr -InstallationType 'Server'
+        $r.State | Should -Be $State
+        $r.Kb | Should -Match 'KB5143580.*KB5143588'
+    }
+
+    It 'kernel file <Kernel> over a running 20348.6016 means fix on disk: <Expected>' -TestCases @(
+        @{ Kernel = '10.0.20348.6019'; Expected = $true }
+        @{ Kernel = '10.0.20348.6016'; Expected = $false }
+        @{ Kernel = '10.0.26100.9999'; Expected = $false }
+        @{ Kernel = $null;             Expected = $false }
+    ) {
+        (Get-NemOsBuildState -OsBuild 20348 -Ubr 6016 -InstallationType 'Server' -KernelVersion $Kernel).FixOnDisk | Should -Be $Expected
+    }
+}
+
+Describe 'Test-NemHotpatch (component store and Get-HotFix mocked)' {
+    BeforeEach {
+        $script:PackageState = 112
+        Mock Get-HotFix { }
+        Mock Get-ChildItem { }
+        Mock Get-ItemProperty { [pscustomobject]@{ CurrentState = $script:PackageState } }
+    }
+    It 'accepts the KB from Get-HotFix' {
+        Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143588' } }
+        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33922 | Should -BeTrue
+    }
+    It 'does not accept another KB' {
+        Mock Get-HotFix { [pscustomobject]@{ HotFixID = 'KB5143580' } }
+        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33922 | Should -BeFalse
+    }
+    It 'accepts an installed hotpatch package for the running UBR, but not one in state <State>' -TestCases @(@{ State = 64 }, @{ State = 80 }) {
+        Mock Get-ChildItem { [pscustomobject]@{ PSPath = 'HKLM:\x' } } -ParameterFilter { $Path -like '*\Package_for_HotpatchFix_33923~*' }
+        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33923 | Should -BeTrue
+        Test-NemHotpatch -Kb 'KB5143588' -Ubr 34029 | Should -BeFalse
+        $script:PackageState = $State
+        Test-NemHotpatch -Kb 'KB5143588' -Ubr 33923 | Should -BeFalse
+    }
+}
+
+Describe 'Get-NemUrlText (local test server)' {
+    BeforeAll {
+        # A one-request HTTP server on a loopback port, in its own runspace.
+        function Get-FakeServer([string]$Head, [string]$Chunk, [int]$Repeat, [int]$DelayMs) {
+            $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback), 0
+            $listener.Start()
+            $shell = [powershell]::Create()
+            $null = $shell.AddScript({
+                    param($listener, $head, $chunk, $repeat, $delay)
+                    $tcp = $listener.AcceptTcpClient()
+                    $stream = $tcp.GetStream()
+                    $null = $stream.Read((New-Object byte[] 8192), 0, 8192)
+                    $bytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+                    $stream.Write($bytes, 0, $bytes.Length)
+                    $bytes = [System.Text.Encoding]::ASCII.GetBytes($chunk)
+                    for ($i = 0; $i -lt $repeat; $i++) { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush(); Start-Sleep -Milliseconds $delay }
+                    $tcp.Close()
+                }).AddArgument($listener).AddArgument($Head).AddArgument($Chunk).AddArgument($Repeat).AddArgument($DelayMs)
+            $null = $shell.BeginInvoke()
+            [pscustomobject]@{ Url = 'http://127.0.0.1:{0}/t.json' -f $listener.LocalEndpoint.Port; Listener = $listener }
+        }
+        $script:Ok = "HTTP/1.1 200 OK`r`nContent-Type: text/plain`r`nConnection: close`r`n"
+    }
+    It 'returns the body' {
+        $server = Get-FakeServer -Head ($Ok + "Content-Length: 5`r`n`r`n") -Chunk 'hello' -Repeat 1 -DelayMs 0
+        try { Get-NemUrlText -Uri $server.Url -TimeoutMs 10000 | Should -Be 'hello' } finally { $server.Listener.Stop() }
+    }
+    It 'gives up at the deadline when the server drips the body' {
+        # Each byte arrives quickly, so a plain read timeout would never fire.
+        $server = Get-FakeServer -Head ($Ok + "Content-Length: 1000`r`n`r`n") -Chunk 'x' -Repeat 100 -DelayMs 100
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        try { { Get-NemUrlText -Uri $server.Url -TimeoutMs 1500 } | Should -Throw '*no complete answer within 1.5 seconds*' } finally { $server.Listener.Stop() }
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 6
+    }
+    It 'refuses a body over 1 MB' {
+        $server = Get-FakeServer -Head ($Ok + "Content-Length: 2000000`r`n`r`n") -Chunk ('x' * 100000) -Repeat 20 -DelayMs 0
+        try { { Get-NemUrlText -Uri $server.Url -TimeoutMs 10000 } | Should -Throw } finally { $server.Listener.Stop() }
+    }
+    It 'does not follow a redirect' {
+        $server = Get-FakeServer -Head "HTTP/1.1 302 Found`r`nLocation: http://127.0.0.1:1/`r`nContent-Length: 0`r`nConnection: close`r`n`r`n" -Chunk '' -Repeat 0 -DelayMs 0
+        try { { Get-NemUrlText -Uri $server.Url -TimeoutMs 10000 } | Should -Throw '*HTTP 302 (redirects are not followed)*' } finally { $server.Listener.Stop() }
+    }
+}
+
+Describe 'Test-NemDllStaged' {
+    BeforeAll {
+        $script:A = [pscustomobject]@{ Path = 'C:\Windows\a\System.Web.dll'; State = 'VULNERABLE' }
+        $script:B = [pscustomobject]@{ Path = 'C:\Windows\b\System.Web.dll'; State = 'VULNERABLE' }
+        $script:RenameA = @('\??\C:\t\1', '!\??\C:\WINDOWS\a\System.Web.dll')
+        $script:RenameB = @('\??\C:\t\2', '\??\C:\Windows\b\System.Web.dll')
+    }
+    It 'needs a rename for every old copy' {
+        Test-NemDllStaged -Dll @($A, $B) -Entry $RenameA | Should -BeFalse
+        Test-NemDllStaged -Dll @($A, $B) -Entry ($RenameA + $RenameB) | Should -BeTrue
+    }
+    It 'accepts <Flag> as evidence: <Expected>' -TestCases @(
+        @{ Flag = 'Component Based Servicing';   Expected = $true }
+        @{ Flag = 'Windows Update';              Expected = $true }
+        @{ Flag = 'PendingFileRenameOperations'; Expected = $false }
+    ) {
+        Test-NemDllStaged -Dll @($A) -RebootFlag @($Flag) -Entry @('\??\C:\t\x.tmp', '') | Should -Be $Expected
+    }
+    It 'is false when a copy belongs to a family with no fix' {
+        $old = [pscustomobject]@{ Path = 'C:\Windows\c\System.Web.dll'; State = 'NO_FIX' }
+        Test-NemDllStaged -Dll @($old) -RebootFlag @('Component Based Servicing') | Should -BeFalse
+    }
+}
+
+Describe 'Fix table' {
+    BeforeAll {
+        $script:JsonPath = Join-Path -Path $PSScriptRoot -ChildPath '..\src\nemesiis-fixtable.json'
+        $script:JsonText = [System.IO.File]::ReadAllText($JsonPath)
+        $script:Url = 'https://api.github.com/repos/example/example/contents/nemesiis-fixtable.json'
+    }
+
+    It 'nemesiis-fixtable.json is identical to the built-in table' {
+        ($JsonText -replace "`r", '').TrimEnd() | Should -BeExactly ((Get-NemBuiltInTableJson) -replace "`r", '').TrimEnd()
+    }
+    It 'the built-in table is valid' {
+        @(Get-NemTableProblem -Table (Get-NemBuiltInTable)) | Should -BeNullOrEmpty
+    }
+    It 'names a Microsoft source for every OS build' {
+        foreach ($os in (Get-NemBuiltInTable).OsBuild.PSObject.Properties) { $os.Value.Source | Should -Match '^support\.microsoft\.com/kb/\d+.* verified \d{4}-\d{2}-\d{2}$' }
+    }
+    It 'uses the built-in table without any download when no URL is set' {
+        Mock Get-NemUrlText { throw 'must not be called' }
+        $fix = Get-NemFixTable -Url ' ' -Token 'secret-token'
+        $fix.Source | Should -Be 'built-in'
+        $fix.Note | Should -BeNullOrEmpty
+        Should -Invoke Get-NemUrlText -Times 0 -Exactly
+    }
+    It 'uses a downloaded table with a higher minimum' {
+        $script:Body = $JsonText.Replace('"MinimumUbr": 6019', '"MinimumUbr": 7000')
+        Mock Get-NemUrlText { $script:Body }
+        $fix = Get-NemFixTable -Url ($Url + '?ref=main') -Token 'secret-token'
+        $fix.Note | Should -BeNullOrEmpty
+        $fix.Source | Should -Be $Url
+        (Get-NemOsBuildState -OsBuild 20348 -Ubr 6019 -InstallationType 'Server' -FixTable $fix.Table).State | Should -Be 'VULNERABLE'
+        Should -Invoke Get-NemUrlText -Times 1 -Exactly -ParameterFilter {
+            $Header['Authorization'] -eq 'token secret-token' -and $Header['Accept'] -eq 'application/vnd.github.v3.raw'
+        }
+    }
+    It 'does not send the token to a host other than GitHub' {
+        Mock Get-NemUrlText { $JsonText }
+        $null = Get-NemFixTable -Url 'https://files.example/nemesiis-fixtable.json' -Token 'secret-token'
+        Should -Invoke Get-NemUrlText -Times 1 -Exactly -ParameterFilter { -not $Header.ContainsKey('Authorization') }
+    }
+    It 'refuses a URL that is not https' {
+        Mock Get-NemUrlText { throw 'must not be called' }
+        (Get-NemFixTable -Url 'http://files.example/t.json').Note | Should -Match 'not a valid https'
+        Should -Invoke Get-NemUrlText -Times 0 -Exactly
+    }
+    It 'never shows the token or the URL query in a failure' {
+        Mock Get-NemUrlText { throw "bad header 'token secret-token' for $Uri" }
+        $fix = Get-NemFixTable -Url ($Url + '?sig=abc123') -Token 'secret-token'
+        $fix.Source | Should -Be 'built-in'
+        $fix.Note | Should -Not -Match 'secret-token|abc123'
+    }
+    It 'falls back when <Name>' -TestCases @(
+        @{ Name = 'TableVersion is missing';        Old = '"TableVersion"';            New = '"Version"';                 Match = 'TableVersion' }
+        @{ Name = 'a .NET version does not parse';  Old = '"4.8.4813.0"';              New = '"4.8.x"';                   Match = 'DotNet\.4\.8\.Default' }
+        @{ Name = 'a version is in the wrong family'; Old = '"4.8.9366.0"';            New = '"4.8.4813.0"';              Match = 'DotNet\.4\.8\.1\.Default' }
+        @{ Name = 'an OS build is missing';         Old = '"20348": {';                New = '"20349": {';                Match = 'OsBuild\.20348 is missing' }
+        @{ Name = 'a UBR is not a number';          Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": "latest"';    Match = 'OsBuild\.20348\.MinimumUbr' }
+        @{ Name = 'a KB is malformed';              Old = '"Kb": "KB5143584"';         New = '"Kb": "5143584"';           Match = 'OsBuild\.20348\.Kb' }
+        @{ Name = 'a section is missing';           Old = '"DotNetKb"';                New = '"Other"';                   Match = 'DotNetKb' }
+        # Lists instead of plain values
+        @{ Name = 'a UBR is a list';                Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": [6019]';      Match = 'OsBuild\.20348\.MinimumUbr' }
+        @{ Name = 'a UBR is a string';              Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": "6019"';      Match = 'OsBuild\.20348\.MinimumUbr' }
+        @{ Name = 'a .NET version is a list';       Old = '"4.8.4813.0"';              New = '["4.8.4813.0"]';            Match = 'DotNet\.4\.8\.Default' }
+        @{ Name = 'a KB is a list';                 Old = '"Kb": "KB5143584"';         New = '"Kb": ["KB5143584"]';       Match = 'OsBuild\.20348\.Kb' }
+        @{ Name = 'TableVersion is a list';         Old = '"TableVersion": "2026-12-16"'; New = '"TableVersion": ["2026-12-16"]'; Match = 'TableVersion' }
+        @{ Name = 'a hotpatch UBR is a list';       Old = '"MinimumUbr": 33922';       New = '"MinimumUbr": [33922]';     Match = '26100-server\.Hotpatch' }
+        # Older or weaker than the built-in table
+        @{ Name = 'the table is older';             Old = '"TableVersion": "2026-12-16"'; New = '"TableVersion": "2026-12-15"'; Match = 'older than the built-in' }
+        @{ Name = 'an OS minimum is lower';         Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": 6018';        Match = '6018 is lower than the built-in 6019' }
+        @{ Name = 'an OS minimum is blanked';       Old = '"MinimumUbr": 6019';        New = '"MinimumUbr": null';        Match = 'OsBuild\.20348\.MinimumUbr is empty' }
+        @{ Name = 'a role key undercuts an OS';     Old = '"OsBuild": {';              New = '"OsBuild": { "20348-server": { "MinimumUbr": 1, "Kb": "KB5143584", "Release": "x", "Product": "x" },'; Match = '20348-server\.MinimumUbr 1 is lower' }
+        @{ Name = 'the hotpatch minimum is lower';  Old = '"MinimumUbr": 33922';       New = '"MinimumUbr": 33000';       Match = 'Hotpatch\.MinimumUbr 33000 is lower' }
+        @{ Name = 'a hotpatch undercuts an OS';     Old = '"MinimumUbr": 6019,';       New = '"MinimumUbr": 6019, "Hotpatch": { "MinimumUbr": 5000, "Kb": "KB1234567" },'; Match = 'OsBuild\.20348\.Hotpatch is lower' }
+        @{ Name = 'a .NET minimum is lower';        Old = '"4.8.4813.0"';              New = '"4.8.4812.0"';              Match = '4\.8\.4812\.0 is lower than the built-in' }
+        @{ Name = 'an added .NET override is lower'; Old = '"Default": "4.8.4813.0"';  New = '"Default": "4.8.4813.0", "20348": "4.8.4000.0"'; Match = 'DotNet\.4\.8\.20348 4\.8\.4000\.0 is lower' }
+        # Text limits
+        @{ Name = 'a text is too long';             Old = '"Windows Server 2022"';     New = ('"' + 'x' * 201 + '"');     Match = 'OsBuild\.20348\.Product' }
+        @{ Name = 'a text has a line break';        Old = '"Windows Server 2022"';     New = '"Windows\nServer"';         Match = 'OsBuild\.20348\.Product' }
+        @{ Name = 'a text is not ASCII';            Old = '"Windows Server 2022"';     New = '"Windows \u202e"';          Match = 'OsBuild\.20348\.Product' }
+        @{ Name = 'a text has a Datto marker';      Old = '"Windows Server 2022"';     New = '"<-End Result->"';          Match = 'OsBuild\.20348\.Product' }
+        @{ Name = 'a note has a Datto marker';      Old = '"listed by MSRC;';          New = '"<-End Diagnostic->';       Match = 'DotNetKb\.22631' }
+        @{ Name = 'a key name is not plain';        Old = '"DotNetKb": {';             New = '"DotNetKb": { "<-End Result->": [],'; Match = 'DotNetKb has an invalid key name' }
+    ) {
+        $JsonText.Contains($Old) | Should -BeTrue
+        $script:Body = $JsonText.Replace($Old, $New)
+        Mock Get-NemUrlText { $script:Body }
+        $fix = Get-NemFixTable -Url $Url
+        $fix.Source | Should -Be 'built-in'
+        $fix.Note | Should -Match $Match
+    }
+}
+
+Describe 'End to end: registry, file versions and w3wp modules mocked' {
+    BeforeAll {
+        Mock Open-NemCentraStageKey { throw 'Test touched the real registry' }
+        Mock Test-NemUdfKey { $View -eq 'Registry64' }
+        Mock Write-NemUdfValue { $script:Udf = @{ Name = $Name; Value = $Value } }
+        Mock Read-NemUdfValue { $script:Udf.Value }
+
+        # Registry
+        Mock Get-ItemProperty {
+            [pscustomobject]@{ CurrentBuild = [string]$script:Build; UBR = $script:Ubr; DisplayVersion = ''; InstallationType = $script:Type; ProductName = 'Test Server' }
+        } -ParameterFilter { $Path -like '*Windows NT\CurrentVersion' }
+        Mock Get-ItemProperty { if ($script:Rename) { [pscustomobject]@{ PendingFileRenameOperations = $script:Rename } } } -ParameterFilter { $Path -like '*Session Manager' }
+        Mock Test-Path { $script:Cbs } -ParameterFilter { $LiteralPath -like '*Component Based Servicing\RebootPending' }
+        Mock Test-Path { $script:Wu } -ParameterFilter { $LiteralPath -like '*Auto Update\RebootRequired' }
+        Mock Get-CimInstance { [pscustomobject]@{ Caption = 'Test Server' } }
+        Mock Get-NemProductInfo { [pscustomobject]@{ Exchange = $false; SharePoint = $false } }
+        Mock Get-NemIisInfo {
+            [pscustomobject]@{
+                Present = $script:Iis; Status = 'Running'; MajorVersion = 10; ConfigRead = $script:ConfigRead; ConfigSource = 'local'; ConfigNote = 'not read'
+                Pools = @(if ($script:ConfigRead) { [pscustomobject]@{ Name = 'AppPool1'; Runtime = $(if ($script:AspNet) { 'v4.0' } else { '' }); Managed = $script:AspNet } })
+            }
+        }
+
+        Mock Test-NemHotpatch { $script:Hotpatch }
+
+        # File versions
+        $script:DllPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll'
+        Mock Get-NemKernelVersion { $script:Kernel }
+        Mock Find-NemSystemWebDll {
+            $v = [version]$script:Dll
+            [pscustomobject]@{
+                Files = @([pscustomobject]@{
+                        FullName = $script:DllPath; CreationTime = [datetime]'2026-12-09 03:00'
+                        VersionInfo = [pscustomobject]@{ FileMajorPart = $v.Major; FileMinorPart = $v.Minor; FileBuildPart = $v.Build; FilePrivatePart = $v.Revision }
+                    })
+                ScanErrors = @()
+            }
+        }
+
+        # w3wp.exe and the module it has loaded
+        Mock Get-Process {
+            [pscustomobject]@{ Id = 42; StartTime = [datetime]'2026-12-11'; Modules = @([pscustomobject]@{ ModuleName = 'System.Web.dll'; FileName = $script:DllPath }) }
+        } -ParameterFilter { $Name -eq 'w3wp' }
+        Mock Get-NemModuleFileInfo { [pscustomobject]@{ Path = $Path; Version = [version]$script:Loaded; Created = [datetime]'2026-12-09 03:00'; Note = $null } }
+
+        $script:SavedVars = @{}
+        foreach ($n in 'UDFNumber', 'FailOnAlert', 'AlertOnNoFix', 'NemesIISConfigUrl', 'GITHUB_PAT') { $SavedVars[$n] = [Environment]::GetEnvironmentVariable($n) }
+
+        function Invoke-Check {
+            $run = Invoke-NemMain -Detailed $true
+            [pscustomobject]@{ Code = $run.ExitCode; Text = ($run.Lines -join "`n"); Status = @($run.Lines)[1] }
+        }
+    }
+    AfterAll {
+        foreach ($n in @($SavedVars.Keys)) { [Environment]::SetEnvironmentVariable($n, $SavedVars[$n]) }
+    }
+    BeforeEach {
+        # Fully patched Server 2022
+        $script:Build = 20348; $script:Ubr = 6019; $script:Kernel = [version]'10.0.20348.6019'
+        $script:Type = 'Server'; $script:Iis = $true; $script:AspNet = $true; $script:Hotpatch = $false
+        $script:Dll = '4.8.4813.0'; $script:Loaded = '4.8.4813.0'
+        $script:Cbs = $false; $script:Wu = $false; $script:Rename = $null; $script:ConfigRead = $true; $script:Udf = $null
+        $env:UDFNumber = '10'; $env:FailOnAlert = ''; $env:AlertOnNoFix = ''; $env:NemesIISConfigUrl = ''; $env:GITHUB_PAT = ''
+        Mock Get-NemUrlText { throw 'must not be called' }
+    }
+
+    It 'fully patched 2022 is PATCHED and keeps the Datto output format' {
+        $r = Invoke-Check
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match '^<-Start Result->\nSTATUS=PATCHED - [^\n]+\n<-End Result->\n<-Start Diagnostic->\n[\s\S]+\n<-End Diagnostic->$'
+        $r.Text | Should -Match 'CVE-2026-105519 / OS build: \[PATCHED\] current 10\.0\.20348\.6019, required 10\.0\.20348\.6019 or later, December 2026 KB5143584 or any later cumulative update for Windows Server 2022'
+        $r.Text | Should -Match 'iis2bleed \(CVE-2026-145705\): covered by the same build'
+        $r.Text | Should -Match '\nFix table: built-in \d{4}-\d{2}-\d{2}\n'
+        $Udf.Name | Should -Be 'Custom10'
+        $Udf.Value | Should -Match '^PATCHED \| .+ \| \d{4}-\d{2}-\d{2}$'
+    }
+
+    It '.NET patched but OS below 20348.6019 is VULNERABLE' {
+        $script:Ubr = 6016; $script:Kernel = [version]'10.0.20348.6016'
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Status | Should -Be 'STATUS=VULNERABLE_UNPATCHED - OS build 10.0.20348.6016 below 10.0.20348.6019 (CVE-2026-105519); install and restart: December 2026 KB5143584 or any later cumulative update for Windows Server 2022'
+        $r.Text | Should -Match 'KB to install : None needed'
+    }
+
+    It 'OS patched but .NET not is VULNERABLE' {
+        $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Status | Should -Match 'December 2026 KB5137287 or any later cumulative update for \.NET Framework 3\.5 \+ 4\.8$'
+    }
+
+    It 'both missing, no reboot pending: VULNERABLE, naming both updates' {
+        $script:Ubr = 6000; $script:Kernel = $null; $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Status | Should -Match 'KB5137287.*KB5143584'
+    }
+
+    It 'staged with a pending reboot is PENDING_REBOOT: <Name>' -TestCases @(
+        @{ Name = 'OS build old, CBS';             Set = { $script:Ubr = 6016; $script:Cbs = $true } }
+        @{ Name = 'OS build old, Windows Update';  Set = { $script:Ubr = 6016; $script:Wu = $true } }
+        @{ Name = 'OS build old, pending rename';  Set = { $script:Ubr = 6016; $script:Rename = @('\??\C:\t\a', '\??\C:\t\b') } }
+        @{ Name = 'kernel file newer than the running build'; Set = { $script:Ubr = 6016 } }
+        @{ Name = 'old System.Web loaded, CBS';    Set = { $script:Loaded = '4.8.4700.0'; $script:Cbs = $true } }
+        @{ Name = 'both updates staged, CBS';      Set = { $script:Ubr = 6016; $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'; $script:Cbs = $true } }
+        @{ Name = '.NET staged as a rename';       Set = { $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'; $script:Rename = @('\??\C:\t\a', "!\??\$DllPath") } }
+    ) {
+        . $Set
+        $r = Invoke-Check
+        $r.Code | Should -Be 5
+        $r.Status | Should -BeLike 'STATUS=PENDING_REBOOT - Restart Windows (not just IIS)*'
+        $Udf.Value | Should -BeLike 'PENDING_REBOOT | *'
+    }
+
+    It 'an unrelated pending rename does not hide a missing .NET update' {
+        $script:Ubr = 6016; $script:Dll = '4.8.4700.0'; $script:Loaded = '4.8.4700.0'; $script:Rename = @('\??\C:\t\a.tmp', '')
+        (Invoke-Check).Code | Should -Be 1
+    }
+
+    It 'old System.Web loaded with no reboot pending keeps the existing code 4' {
+        $script:Loaded = '4.8.4700.0'
+        (Invoke-Check).Code | Should -Be 4
+    }
+
+    It 'an unrelated pending reboot stays PATCHED and lists the flags' {
+        $script:Cbs = $true; $script:Wu = $true; $script:Rename = @('\??\C:\t\a.tmp', '')
+        $r = Invoke-Check
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'Reboot flags  : Component Based Servicing, Windows Update, PendingFileRenameOperations'
+    }
+
+    It '2012 R2 with IIS and ASP.NET is UNPATCHABLE_NO_VENDOR_FIX, also in the UDF' {
+        $script:Build = 9600; $script:Ubr = 22000
+        $r = Invoke-Check
+        $r.Code | Should -Be 7
+        $r.Status | Should -Match 'retire, isolate, or remove IIS'
+        $Udf.Value | Should -BeLike 'UNPATCHABLE_NO_VENDOR_FIX | *'
+        $env:AlertOnNoFix = 'false'
+        $script:Udf = $null
+        (Invoke-NemMain -Detailed $false).ExitCode | Should -Be 0
+        $Udf.Value | Should -BeLike 'UNPATCHABLE_NO_VENDOR_FIX | *'
+    }
+
+    It '2012 R2 whose IIS config cannot be read keeps the existing code 2' {
+        $script:Build = 9600; $script:Ubr = 22000; $script:ConfigRead = $false
+        (Invoke-Check).Code | Should -Be 2
+    }
+
+    It '26100 <Type> at <Ubr>, hotpatch <Hot>: code <Code>' -TestCases @(
+        @{ Type = 'Server'; Ubr = 34034; Hot = $false; Code = 0 }
+        @{ Type = 'Server'; Ubr = 34029; Hot = $false; Code = 1 }
+        @{ Type = 'Server'; Ubr = 33922; Hot = $true;  Code = 0 }
+        @{ Type = 'Server'; Ubr = 33922; Hot = $false; Code = 1 }
+        @{ Type = 'Client'; Ubr = 10251; Hot = $false; Code = 0 }    # Windows 11 24H2
+        @{ Type = 'Client'; Ubr = 10250; Hot = $false; Code = 1 }
+        @{ Type = '';       Ubr = 34034; Hot = $false; Code = 6 }    # server or client not known
+    ) {
+        $script:Build = 26100; $script:Kernel = $null; $script:Dll = '4.8.9366.0'; $script:Loaded = '4.8.9366.0'
+        $script:Type = $Type; $script:Ubr = $Ubr; $script:Hotpatch = $Hot
+        $r = Invoke-Check
+        $r.Code | Should -Be $Code
+        if ($Type -eq 'Server' -and $Code -eq 1) { $r.Text | Should -Match 'OS KB install : .*KB5143580.*KB5143588' }
+    }
+
+    It 'a Windows version without a confirmed minimum (Windows 11 23H2) is UNVERIFIED' {
+        $script:Build = 22631; $script:Type = 'Client'; $script:Ubr = 99999; $script:Kernel = $null; $script:Dll = '4.8.9366.0'; $script:Loaded = '4.8.9366.0'
+        (Invoke-Check).Code | Should -Be 6
+    }
+
+    It 'IIS without ASP.NET below the OS build is OS_BUILD_BEHIND_NO_ASPNET, in full in the UDF' {
+        $script:AspNet = $false; $script:Ubr = 6016
+        $r = Invoke-Check
+        $r.Code | Should -Be 8
+        $text = 'IIS present without ASP.NET; OS below the Dec 10 build. iis2bleed (CVE-2026-145705) memory disclosure risk, lower priority. Install the latest cumulative update and restart.'
+        $r.Status | Should -Be "STATUS=OS_BUILD_BEHIND_NO_ASPNET - $text"
+        $Udf.Name | Should -Be 'Custom10'
+        $Udf.Value | Should -Match ('^OS_BUILD_BEHIND_NO_ASPNET \| ' + [regex]::Escape($text) + ' \| \d{4}-\d{2}-\d{2}$')
+        $r.Text | Should -Match 'OS KB install : December 2026 KB5143584'
+        (Invoke-NemMain -Detailed $false).ExitCode | Should -Be 1
+    }
+
+    It 'IIS without ASP.NET at or above the OS build (<Ubr>) stays NOT_AFFECTED_PLATFORM' -TestCases @(@{ Ubr = 6019 }, @{ Ubr = 6500 }) {
+        $script:AspNet = $false; $script:Ubr = $Ubr
+        $r = Invoke-Check
+        $r.Code | Should -Be 0
+        $r.Status | Should -BeLike 'STATUS=NOT_AFFECTED_PLATFORM*'
+    }
+
+    It 'a host without IIS below the OS build stays NOT_AFFECTED_PLATFORM' {
+        $script:Iis = $false; $script:AspNet = $false; $script:Ubr = 6016
+        (Invoke-Check).Status | Should -BeLike 'STATUS=NOT_AFFECTED_PLATFORM*'
+    }
+
+    It 'Server 2025 with .NET unpatched is still VULNERABLE' {
+        $script:Build = 26100; $script:Ubr = 34034; $script:Dll = '4.8.9300.0'; $script:Loaded = '4.8.9300.0'
+        (Invoke-Check).Code | Should -Be 1
+    }
+
+    It 'a later .NET and OS build than the table is PATCHED' {
+        $script:Ubr = 6500; $script:Kernel = [version]'10.0.20348.6500'; $script:Dll = '4.8.4900.0'; $script:Loaded = '4.8.4900.0'
+        (Invoke-Check).Code | Should -Be 0
+    }
+
+    It 'config <Name>: falls back to the built-in table and says so' -TestCases @(
+        @{ Name = 'URL unreachable'; Response = { throw 'Unable to connect to the remote server' }; Match = 'Unable to connect' }
+        @{ Name = 'JSON malformed';  Response = { '{ "TableVersion": ' }; Match = 'not valid JSON' }
+        @{ Name = 'server too slow'; Response = { throw 'no complete answer within 15 seconds' }; Match = 'within 15 seconds' }
+        @{ Name = 'value is a list'; Response = { (Get-NemBuiltInTableJson).Replace('"MinimumUbr": 6019', '"MinimumUbr": [6019]') }; Match = 'MinimumUbr' }
+        @{ Name = 'minimum too low'; Response = { (Get-NemBuiltInTableJson).Replace('"MinimumUbr": 6019', '"MinimumUbr": 1') }; Match = 'lower than the built-in' }
+    ) {
+        $env:NemesIISConfigUrl = 'https://raw.githubusercontent.com/example/example/main/t.json'
+        $env:GITHUB_PAT = 'secret-token'
+        Mock Get-NemUrlText $Response
+        $r = Invoke-Check
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match "Downloaded fix table not used, built-in table used instead: .*$Match"
+        $r.Text | Should -Match '\nFix table: built-in '
+        $r.Text | Should -Not -Match 'secret-token'
+        $Udf.Value | Should -BeLike 'PATCHED | *'
+    }
+
+    It 'a downloaded table drives both the DLL and the OS verdict' {
+        $env:NemesIISConfigUrl = 'https://files.example/t.json'
+        $json = Get-NemBuiltInTableJson
+        $script:Body = $json.Replace('4.8.4813.0', '4.8.4999.0').Replace('"MinimumUbr": 6019', '"MinimumUbr": 6100')
+        Mock Get-NemUrlText { $script:Body }
+        $r = Invoke-Check
+        $r.Code | Should -Be 1
+        $r.Status | Should -Match '1 of 1 System\.Web\.dll below.*below 10\.0\.20348\.6100'
+        $r.Text | Should -Match '\nFix table: https://files\.example/t\.json \d{4}'
     }
 }

@@ -1,0 +1,131 @@
+{
+  "TableVersion": "2026-12-16",
+  "DotNet": {
+    "3.5": { "Default": "2.0.50727.9192", "17763": "2.0.50727.9077", "14393": "2.0.50727.8990" },
+    "4.6.2-4.7.2": { "Default": "4.7.4152.0" },
+    "4.8": { "Default": "4.8.4813.0" },
+    "4.8.1": { "Default": "4.8.9366.0", "26H2": "4.8.10011.0" }
+  },
+  "OsBuild": {
+    "14393": {
+      "MinimumUbr": 9784,
+      "Kb": "KB5143581",
+      "Release": "December 2026",
+      "Product": "Windows Server 2016 / Windows 10 1607",
+      "Source": "support.microsoft.com/kb/5143581 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (no separate fixed build listed for this OS)"
+    },
+    "17763": {
+      "MinimumUbr": 9625,
+      "Kb": "KB5143582",
+      "Release": "December 2026",
+      "Product": "Windows Server 2019 / Windows 10 1809",
+      "Source": "support.microsoft.com/kb/5143582 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (fixed in 10.0.17763.9623)"
+    },
+    "19044": {
+      "MinimumUbr": 7943,
+      "Kb": "KB5143583",
+      "Release": "December 2026",
+      "Product": "Windows 10 21H2",
+      "Source": "support.microsoft.com/kb/5143583 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    },
+    "19045": {
+      "MinimumUbr": 7943,
+      "Kb": "KB5143583",
+      "Release": "December 2026",
+      "Product": "Windows 10 22H2",
+      "Source": "support.microsoft.com/kb/5143583 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    },
+    "20348": {
+      "MinimumUbr": 6019,
+      "Kb": "KB5143584",
+      "Release": "December 2026",
+      "Product": "Windows Server 2022",
+      "Source": "support.microsoft.com/kb/5143584 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (fixed in 10.0.20348.6016)"
+    },
+    "26100-server": {
+      "MinimumUbr": 34034,
+      "Kb": "KB5143580",
+      "Hotpatch": { "MinimumUbr": 33922, "Kb": "KB5143588" },
+      "Release": "December 2026",
+      "Product": "Windows Server 2025",
+      "Source": "support.microsoft.com/kb/5143580 and /5143588 - verified 2026-12-16",
+      "Iis2bleed": "covered by 10.0.26100.34034 (fixed in 10.0.26100.34029); Microsoft does not name it on the hotpatch page"
+    },
+    "26100-client": {
+      "MinimumUbr": 10251,
+      "Kb": "KB5143579",
+      "Release": "December 2026",
+      "Product": "Windows 11 24H2",
+      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    },
+    "26200": {
+      "MinimumUbr": 10251,
+      "Kb": "KB5143579",
+      "Release": "December 2026",
+      "Product": "Windows 11 25H2",
+      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    },
+    "26300": {
+      "MinimumUbr": 10251,
+      "Kb": "KB5143579",
+      "Release": "December 2026",
+      "Product": "Windows 11 26H2",
+      "Source": "support.microsoft.com/kb/5143579 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    },
+    "28000": {
+      "MinimumUbr": 3782,
+      "Kb": "KB5143578",
+      "Release": "December 2026",
+      "Product": "Windows 11 26H1",
+      "Source": "support.microsoft.com/kb/5143578 - verified 2026-12-16",
+      "Iis2bleed": "covered by the same build (cumulative, released after the December 8 fix)"
+    }
+  },
+  "DotNetKb": {
+    "14393": [
+      { "Kb": "KB5137295", "For": "4.8", "Release": "December 2026", "Need": ["4.8"] },
+      { "Kb": "KB5134786", "For": "3.5 + 4.6.2-4.7.2", "Release": "December 2026", "Need": ["3.5", "4.6.2-4.7.2"] }
+    ],
+    "17763": [
+      { "Kb": "KB5137289", "For": "3.5 + 4.8", "Release": "December 2026", "Have": ["4.8"] },
+      { "Kb": "KB5137290", "For": "3.5 + 4.6.2-4.7.2", "Release": "December 2026", "Have": ["4.6.2-4.7.2"], "HaveNot": ["4.8"] },
+      { "Kb": "KB5137289 or KB5137290", "For": "3.5 + 4.8 or 3.5 + 4.6.2-4.7.2, matching the installed .NET 4.x", "Release": "December 2026", "HaveNot": ["4.8", "4.6.2-4.7.2"] }
+    ],
+    "19044": [
+      { "Kb": "KB5137285", "For": "3.5 + 4.8.1", "Release": "December 2026", "Have": ["4.8.1"] },
+      { "Kb": "KB5137288", "For": "3.5 + 4.8", "Release": "December 2026", "HaveNot": ["4.8.1"] }
+    ],
+    "19045": [
+      { "Kb": "KB5137285", "For": "3.5 + 4.8.1", "Release": "December 2026", "Have": ["4.8.1"] },
+      { "Kb": "KB5137288", "For": "3.5 + 4.8", "Release": "December 2026", "HaveNot": ["4.8.1"] }
+    ],
+    "20348": [
+      { "Kb": "KB5137284", "For": "3.5 + 4.8.1", "Release": "December 2026", "Have": ["4.8.1"] },
+      { "Kb": "KB5137287", "For": "3.5 + 4.8", "Release": "December 2026", "HaveNot": ["4.8.1"] }
+    ],
+    "22631": [
+      { "Kb": "KB5137286", "For": "3.5 + 4.8.1", "Release": "December 2026", "Note": "listed by MSRC; Microsoft's KB page may not be updated yet" }
+    ],
+    "26100": [
+      { "Kb": "KB5137282", "For": "3.5 + 4.8.1", "Release": "December 2026" }
+    ],
+    "26200": [
+      { "Kb": "KB5137282", "For": "3.5 + 4.8.1", "Release": "December 2026" }
+    ],
+    "26300": [
+      { "Kb": "KB5137299", "For": "3.5 + 4.8.1", "Release": "December 2026" }
+    ],
+    "28000": [
+      { "Kb": "KB5137297", "For": "4.8.1", "Release": "December 2026", "Need": ["4.8.1"] },
+      { "Kb": "KB5138063", "For": "3.5", "Release": "December 2026", "Need": ["3.5"] }
+    ]
+  }
+}
