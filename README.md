@@ -251,6 +251,32 @@ whitespace and quotes before reading them.
 The UDF is written as soon as the verdict is known, before the diagnostic block
 is built, so a later error cannot skip it.
 
+## Deploying to Datto
+
+The only source of the component script is `src/NemesIIS-Check.ps1` on `main`.
+Don't copy it from any other folder or repo. To put it on the clipboard for the
+Datto component editor, first set `$repo` to your clone:
+
+```powershell
+$repo = "<path to your nemesiis-datto-check clone>"
+```
+
+- Production:
+
+  ```powershell
+  git -C $repo show main:src/NemesIIS-Check.ps1 | Set-Clipboard
+  ```
+
+- Testing a build that is not merged yet:
+
+  ```powershell
+  git -C $repo show dev:src/NemesIIS-Check.ps1 | Set-Clipboard
+  ```
+
+A current build prints a `Fix table:` line in its diagnostic output (see
+[Output](#output)). A deployed script without that line is an old version:
+replace it.
+
 ## Datto RMM setup
 
 The component's category decides where you can use it. **Scripts** components
