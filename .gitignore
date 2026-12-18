@@ -21,6 +21,7 @@ output/
 
 # Check results captured from real machines (may hold hostnames or client data)
 *.json
+!src/nemesiis-fixtable.json
 *.csv
 results/
 *.result.txt
